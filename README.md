@@ -22,6 +22,39 @@
 
 视频处理会另存输出，**批量改名会直接修改所选文件或文件夹的名称**。改名前请核对预览；第一次使用建议先用素材副本。多集拼接不覆盖已有输出，失败或中止不会把半成品发布为正式文件。
 
+## 界面预览
+
+以下为程序真实界面，使用演示素材展示。
+
+**规格统一**：设置目标画幅，扫描并分类处理分集视频。
+
+![规格统一界面](docs/screenshots/normalize.jpg)
+
+**多集拼接**：预览数字集序和预计总时长，再合成一个 MP4。
+
+![多集拼接界面](docs/screenshots/concat.jpg)
+
+<details>
+<summary>批量改名：先核对新旧名称，再执行改名</summary>
+
+![批量改名预览界面](docs/screenshots/rename.jpg)
+
+</details>
+
+<details>
+<summary>EP 分卷打包：查看每卷集数范围和预计大小</summary>
+
+![EP 分卷打包预览界面](docs/screenshots/package.jpg)
+
+</details>
+
+<details>
+<summary>封面：按集号核对视频与封面配对</summary>
+
+![视频与封面配对预览界面](docs/screenshots/cover.jpg)
+
+</details>
+
 ## 从源码运行
 
 准备 Windows x64 和带 Tkinter 的 Python 3.12。下载或克隆本仓库后，在项目目录打开 PowerShell：
