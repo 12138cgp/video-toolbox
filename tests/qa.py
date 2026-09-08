@@ -90,13 +90,44 @@ def vinfo(f):
 S, O = B / ("s_" + SCN), B / ("o_" + SCN)
 
 if SCN == "ui":
-    print("[界面] 六页能建、不溢出、控件齐、主按钮唯一")
-    app = newapp(); app.update_idletasks()
-    w = app.winfo_width()
+    print("[界面] 正常窗口不溢出、小窗口可滚动、控件齐、主按钮唯一")
+    # A withdrawn Tk window has 1px child viewports. Map transparently so
+    # geometry and ScrollHost are measured, without showing a test window.
+    from unittest.mock import patch
+    with patch.object(App, "_welcome", lambda self: None):
+        app = newapp()
+    callback_errors = []
+    app.report_callback_exception = lambda kind, value, tb: callback_errors.append(
+        "%s: %s" % (kind.__name__, value))
+    app.attributes("-alpha", 0.0); app.deiconify(); app.update()
+    if len(sys.argv) > 2:  # Manual reproduction: qa.py ui 1004
+        requested_width = int(sys.argv[2])
+        app.minsize(1, 1)
+        app.geometry("%dx%d" % (requested_width, app.winfo_height())); app.update()
+        check("指定窗口宽度已生效", app.winfo_width() == requested_width,
+              app.winfo_width())
     for k in ("norm", "rename", "pack", "cover", "concat", "guide"):
-        app._show_page(k); app.update_idletasks()
-        rw = app.page_body[k].winfo_reqwidth()
-        check("%s 页宽度不溢出" % k, rw <= w - 150, "%d vs %d" % (rw, w - 150))
+        app._show_page(k); app.update()
+        host = app.pages[k]
+        viewport, rw = host.cv.winfo_width(), app.page_body[k].winfo_reqwidth()
+        check(k + " 实际可视区有效", viewport > 1, viewport)
+        # Retain the no-overflow limit of the normal 1180 logical-pixel window,
+        # accounting for the actual sidebar/scrollbar widths at this DPI.
+        normal_viewport = round(1180 * vn.DPI_SCALE) - (app.winfo_width() - viewport)
+        check(k + " 内容不超出正常窗口可视宽度", rw <= normal_viewport + 2,
+              "%d vs %d" % (rw, normal_viewport))
+        if rw > viewport + 2 and app.winfo_width() < round(1180 * vn.DPI_SCALE):
+            region = tuple(float(v) for v in host.cv.cget("scrollregion").split())
+            check(k + " 小屏横滚覆盖整页", host._shown["h"] and
+                  host.hs.winfo_manager() == "grid" and len(region) == 4 and
+                  region[2] - region[0] >= rw, (rw, viewport, region))
+            host.cv.xview_moveto(1.0); app.update()
+            left, right = host.cv.xview()
+            check(k + " 小屏右侧内容可达", left > 0 and right >= 0.999, (left, right))
+            host.cv.xview_moveto(0.0)
+        else:
+            check(k + " 页宽度不溢出", rw <= viewport + 2 and not host._shown["h"],
+                  "%d vs viewport %d" % (rw, viewport))
     prim = [app.btn_scan.kind, app.btn_all.kind, app.btn_rn_prev.kind,
             app.btn_rn_go.kind, app.btn_pk_prev.kind, app.btn_pk_go.kind,
             app.btn_cv_prev.kind, app.btn_cv_go.kind, app.btn_cg_prev.kind, app.btn_cg_go.kind]
@@ -114,6 +145,7 @@ if SCN == "ui":
     app.update()
     got = [v.get("1.0", "end").strip() for v in app.log_views]
     check("所有视图都收到日志", all("[测试] x" in g for g in got), str(got))
+    check("界面回调没有异常", not callback_errors, callback_errors)
     app.destroy()
 
 elif SCN == "norm":

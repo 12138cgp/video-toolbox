@@ -1431,7 +1431,7 @@ class App(tk.Tk):
         # 按自己实际分到的宽度折行，页面宽度就不再被它牵着走。
         def _wrap(e, _lb=self.lbl_outhint):
             w = max(120, e.width - 4)
-            if int(_lb.cget("wraplength") or 0) != w:
+            if _lb.winfo_pixels(_lb.cget("wraplength") or 0) != w:
                 _lb.configure(wraplength=w)
         self.lbl_outhint.bind("<Configure>", _wrap)
 
