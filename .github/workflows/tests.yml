@@ -1,0 +1,48 @@
+name: Windows tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Download and verify FFmpeg engines
+        run: .\scripts\setup-ffmpeg.ps1
+
+      - name: Check Python syntax
+        run: python -m compileall -q video_normalizer.py video_concat.py nvenc_support.py duration_stats.py make_icon.py tests
+
+      - name: Run regression tests
+        env:
+          VIDEO_TOOLBOX_PYTHON: ${{ steps.python.outputs.python-path }}
+        # Real NVENC checks report a skip when the runner has no NVIDIA GPU.
+        run: .\scripts\run-tests.ps1 -Python $env:VIDEO_TOOLBOX_PYTHON

@@ -1,0 +1,47 @@
+# Python environments and caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.tools/
+.build-deps/
+.pytest_cache/
+
+# Local settings, diagnostics and media
+video_normalizer.config.json*
+config.json
+自检报告.txt
+.env
+.env.*
+!.env.example
+*.log
+tests/.work/
+tests/outd/
+*.vn-*.part
+.video-concat-*/
+
+# Downloaded tools and build products are not source files
+*.exe
+*.dll
+*.zip
+*.7z
+*.tar.xz
+*.mp4
+*.mov
+*.mkv
+*.avi
+build/
+dist/
+*.spec
+.ffmpeg-setup-*/
+.downloads/
+
+# Local recovery and assistant workspace state
+reference/
+recovered-assets/
+replay-*
+.codex/
+.claude/
+.agents/
+.idea/
+.vscode/

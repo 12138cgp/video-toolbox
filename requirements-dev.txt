@@ -1,0 +1,2 @@
+# Local packaging dependency; running the source uses Python's standard library.
+PyInstaller>=6.10,<7

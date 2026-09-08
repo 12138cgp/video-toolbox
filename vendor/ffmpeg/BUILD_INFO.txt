@@ -1,0 +1,12 @@
+# Machine-readable provenance for the primary FFmpeg toolset.
+role=modern
+version=9.0.1
+provider=Gyan Doshi essentials build
+download_url=https://github.com/GyanD/codexffmpeg/releases/download/9.0.1/ffmpeg-9.0.1-essentials_build.zip
+package_sha256=FEC81AE03971D9DD4BE3EBE02E263BD2EC1D789483F931BDBA5F5715E65DA2E9
+ffmpeg_sha256=72A489ECCD008C2EC2C0A5856C5C75BC3D8BBFA90166C4566865C246445E6AA3
+ffprobe_sha256=19202B23C0043F15AD1B7BCE2344F406FD52BD6EFD8F995CE02E7392A1CEC52F
+nvenc_api=13.1
+minimum_windows_driver=610.0
+license=GPLv3
+source_url=https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz

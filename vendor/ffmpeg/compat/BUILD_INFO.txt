@@ -1,0 +1,12 @@
+# Machine-readable provenance for the encode-only compatibility backend.
+role=compat
+version=7.1.1
+provider=Gyan Doshi essentials build
+download_url=https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip
+package_sha256=04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4
+ffmpeg_sha256=B90225987BDD042CCA09A1EFB5E34E9848F2D1DBF5FBCD388753A44145522997
+nvenc_headers=n13.0.19.0-1-gf2fb9b3
+nvenc_api=13.0
+minimum_windows_driver=570.0
+license=GPLv3
+source_url=https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
