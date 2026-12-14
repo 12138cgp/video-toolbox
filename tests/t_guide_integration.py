@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -78,10 +79,19 @@ class GuideIntegration(unittest.TestCase):
             self.assertEqual(app.current_page, key)
             steps = 0
             while app.tour.active:
+                # Windows can map a newly shown page after the first layout pass.
+                # Let the tour's 75 ms positioning timer see the mapped controls.
+                deadline = time.monotonic() + 2
                 app.update()
+                while not all(edge.winfo_ismapped() for edge in app.tour.edges):
+                    if time.monotonic() >= deadline:
+                        self.fail((key, steps, "highlight missing", app.winfo_geometry(),
+                                   app.tour._bounds(app.tour.target), app.tour._bounds(app.tour.viewport)))
+                    time.sleep(0.01)
+                    app.update()
                 self.assertTrue(app.tour.target.winfo_ismapped(), (key, steps))
                 self.assertTrue(app.tour.card.winfo_ismapped())
-                self.assertTrue(all(edge.winfo_ismapped() for edge in app.tour.edges))
+                self.assertEqual(len(app.tour.edges), 4)
                 self.assertIsNone(app.worker)
                 app.tour.advance.invoke()
                 steps += 1
