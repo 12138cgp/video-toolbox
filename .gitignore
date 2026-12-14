@@ -27,6 +27,7 @@ tests/outd/
 *.7z
 *.tar.xz
 *.mp4
+!assets/guide/tutorial.mp4
 *.mov
 *.mkv
 *.avi

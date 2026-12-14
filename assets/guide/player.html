@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>视频工具箱 · 使用教程</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 16px/1.55 "Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+      background: #0e1924;
+      color: #edf4f8;
+      --muted: #afc0cd;
+      --mint: #87e3c6;
+      --edge: #354958;
+    }
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body { margin: 0 }
+    button, select { font: inherit; color: inherit; cursor: pointer }
+    button { border: 0; background: transparent; padding: 0 }
+    button:focus-visible, select:focus-visible, video:focus-visible {
+      outline: 3px solid var(--mint); outline-offset: -3px;
+    }
+    h1, h2, p { margin: 0 }
+    main { width: min(96%, 1820px); margin: 0 auto; padding: clamp(16px, 4vh, 52px) 0 }
+    header, .details, .tools, .rail-heading, .brand { display: flex; align-items: center }
+    header, .details, .rail-heading { justify-content: space-between; gap: 12px }
+    header { margin-bottom: clamp(14px, 2.5vh, 32px); flex-wrap: wrap }
+    .brand { gap: 12px; font-weight: 650; font-size: 20px }
+    .brand::before, .play::before {
+      content: ""; width: 0; height: 0; border: 8px solid transparent;
+      border-left: 13px solid var(--mint); border-right: none;
+    }
+    .recorded, .speed, .rail-heading span { font-size: 14px; color: var(--muted) }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) clamp(244px,22vw,320px); gap: 20px }
+    .screen {
+      position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 16/9;
+      max-height: max(350px,calc(100vh - 200px)); overflow: hidden; background: #05090d;
+      border-radius: 10px; box-shadow: 0 0 0 1px var(--edge);
+    }
+    video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+    .play, .error {
+      position: absolute; max-width: 90%; padding: 14px 24px; border-radius: 10px;
+      background: #0c1b29ee; box-shadow: 0 2px 12px #0004;
+    }
+    .play {
+      display: flex; align-items: center; gap: 12px; font-weight: 600; color: #0a2730;
+      background: var(--mint); border-radius: 30px;
+    }
+    .play::before { border-left-color: currentColor }
+    .play:hover { background: #b3f1df }
+    .error { text-align: center }
+    .error a { color: var(--mint) }
+    .details { margin-top: 18px; flex-wrap: wrap }
+    h1 { font-size: clamp(18px,1.6vw,26px); font-weight: 600 }
+    .tools { gap: 14px; flex-wrap: wrap; font-size: 14px }
+    .speed { display: flex; align-items: center; gap: 8px }
+    .tools button, select {
+      min-height: 38px; border: 1px solid #476071; border-radius: 6px;
+      padding: 6px 12px; background: #172936; color: #edf4f8;
+    }
+    .tools button:hover, select:hover { background: #254052 }
+    aside {
+      align-self: start; border-radius: 10px; border: 1px solid var(--edge);
+      background: #172735; padding: 12px;
+    }
+    .rail-heading { padding: 6px 8px 15px; border-bottom: 1px solid var(--edge) }
+    h2 { font-size: 17px; font-weight: 600 }
+    nav { margin-top: 8px }
+    nav button {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      width: 100%; text-align: left; border-radius: 6px; color: #d5e1e8;
+      padding: clamp(10px,1.5vh,18px) 10px; border-left: 3px solid transparent;
+    }
+    nav button:hover { background: #213a4c }
+    nav button[aria-current] { background: #234656; color: #fff; border-color: var(--mint); font-weight: 600 }
+    time { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; font-weight: 400 }
+    nav button[aria-current] time { color: var(--mint) }
+    @media (max-width: 950px) {
+      .workspace { grid-template-columns: minmax(0, 1fr) }
+      .screen { max-height: none }
+      nav { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 12px }
+    }
+    @media (max-width: 620px) {
+      .brand { font-size: 17px }
+      .tools { gap: 8px }
+      .tools button, select { padding: 5px 8px }
+      nav { grid-template-columns: 1fr }
+      main { width: 94% }
+      .play { padding: 10px 18px }
+      .details { margin-top: 12px }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand">视频工具箱 · 使用教程</div>
+      <p class="recorded">录制版本 1.3.1 · 中文旁白与字幕</p>
+    </header>
+    <div class="workspace">
+      <section aria-labelledby="chapter-title">
+        <div class="screen">
+          <video controls playsinline preload="auto" aria-label="视频工具箱完整操作演示"></video>
+          <button class="play" hidden>播放教程</button>
+          <p class="error" role="alert" hidden>浏览器无法播放教程。<a href="tutorial.mp4" download>保存视频</a> 后，可用本机播放器打开。</p>
+        </div>
+        <div class="details">
+          <h1 id="chapter-title" aria-live="polite">启动与版本</h1>
+          <div class="tools">
+            <button id="restart">重看本章</button>
+            <label class="speed">倍速
+              <select aria-label="播放速度">
+                <option value="0.75">0.75×</option>
+                <option value="1" selected>1×</option>
+                <option value="1.25">1.25×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2×</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </section>
+      <aside>
+        <div class="rail-heading"><h2>章节目录</h2><span id="duration"></span></div>
+        <nav aria-label="选择视频章节"></nav>
+      </aside>
+    </div>
+  </main>
+  <script>
+    // Frame boundaries in the chaptered 24 fps master.
+    const chapters = [
+      ["intro", "启动与版本", 0],
+      ["norm", "规格统一", 439],
+      ["rename", "批量改名", 3201],
+      ["pack", "分卷打包", 5484],
+      ["maker", "批量制作封面", 7892],
+      ["cover", "加／去片头封面", 10595],
+      ["concat", "多集拼接", 13372],
+      ["guide", "指南与更新", 15818],
+    ].map(([id, title, frame]) => ({id, title, start: frame / 24}));
+    const player = document.querySelector("video");
+    const play = document.querySelector(".play");
+    const notice = document.querySelector(".error");
+    const title = document.getElementById("chapter-title");
+    const nav = document.querySelector("nav");
+    const speed = document.querySelector("select");
+    let active;
+    let playRequest = 0;
+
+    function timestamp(seconds) {
+      const minutes = Math.floor(seconds / 60);
+      const rest = Math.floor(seconds % 60);
+      return [minutes, rest].map(n => String(n).padStart(2, "0")).join(":");
+    }
+    function highlight(chapter) {
+      if (chapter === active) return;
+      if (active) active.button.removeAttribute("aria-current");
+      active = chapter;
+      active.button.setAttribute("aria-current", "true");
+      title.textContent = active.title;
+      document.title = active.title + " · 视频工具箱使用教程";
+    }
+    function followPlayback() {
+      let current = chapters[0];
+      for (const chapter of chapters) {
+        if (player.currentTime + 0.001 < chapter.start) break;
+        current = chapter;
+      }
+      highlight(current);
+    }
+    async function start() {
+      const request = ++playRequest;
+      try {
+        await player.play();
+      } catch (error) {
+        if (request === playRequest && !player.error && player.paused && error.name !== "AbortError") {
+          play.hidden = false;
+        }
+      }
+    }
+    function seek(chapter) {
+      highlight(chapter);
+      if (!player.readyState || player.error) return;
+      // The 15 fps offline encode may still show the previous frame at the
+      // exact 24 fps cut. Seek to the first full frame before narration begins.
+      player.currentTime = chapter.start ? Math.ceil(chapter.start * 15) / 15 + 0.005 : 0;
+      start();
+    }
+    function openChapter() {
+      const id = location.hash.slice(1);
+      play.textContent = id && id !== "all" ? "播放本章" : "播放教程";
+      seek(chapters.find(chapter => chapter.id === id) || chapters[0]);
+    }
+    for (const chapter of chapters) {
+      const button = document.createElement("button");
+      chapter.button = button;
+      const stamp = document.createElement("time");
+      stamp.textContent = timestamp(chapter.start);
+      button.append(chapter.title, stamp);
+      button.addEventListener("click", () => {
+        if (location.hash === "#" + chapter.id) seek(chapter);
+        else location.hash = chapter.id;
+      });
+      nav.append(button);
+    }
+    player.addEventListener("loadedmetadata", () => {
+      document.getElementById("duration").textContent = timestamp(Math.round(player.duration));
+      openChapter();
+    });
+    player.addEventListener("playing", () => { play.hidden = true; });
+    player.addEventListener("error", () => {
+      notice.hidden = false;
+      play.hidden = true;
+    });
+    player.addEventListener("timeupdate", followPlayback);
+    player.addEventListener("seeked", followPlayback);
+    player.addEventListener("ratechange", () => {
+      const rate = String(player.playbackRate);
+      if (![...speed.options].some(option => option.value === rate)) {
+        speed.add(new Option(rate + "×", rate));
+      }
+      speed.value = rate;
+    });
+    speed.addEventListener("change", () => { player.playbackRate = Number(speed.value); });
+    play.addEventListener("click", start);
+    document.getElementById("restart").addEventListener("click", () => seek(active));
+    window.addEventListener("hashchange", openChapter);
+    openChapter();
+    player.src = "tutorial.mp4";
+  </script>
+</body>
+</html>

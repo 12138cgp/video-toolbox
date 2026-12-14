@@ -7,7 +7,7 @@ import webbrowser
 from pathlib import Path
 
 
-def open_editor():
+def open_editor(*, guided=False):
     assets = Path(__file__).resolve().parent / "assets" / "cover-batch"
     index = assets / "index.html"
     if not index.is_file():
@@ -28,5 +28,6 @@ def open_editor():
             os.replace(pending, target)
         finally:
             pending.unlink(missing_ok=True)
-    if not webbrowser.open((cache / "index.html").as_uri()):
+    url = (cache / "index.html").as_uri()
+    if not webbrowser.open(url + ("#guide" if guided else "")):
         raise OSError("无法启动默认浏览器。请在 Windows 设置中选择默认浏览器后重试。")

@@ -54,6 +54,37 @@ async function run(browser) {
         const file = path.resolve(__dirname, "../assets/cover-batch/index.html");
         await send("Page.navigate", {url: pathToFileURL(file).href});
         await until(() => evaluate("typeof runExport === 'function' && document.readyState === 'complete'"), "editor startup");
+        assert.equal(await evaluate("$('cbGuide').hidden"), true);
+        for (const [width, height] of [[1366, 768], [390, 844], [360, 640]]) {
+            await send("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor: 1, mobile: false});
+            await send("Page.navigate", {url: pathToFileURL(file).href + "#guide"});
+            await until(() => evaluate("!$('cbGuide').hidden"), "editor walkthrough opened");
+            const before = await evaluate("JSON.stringify(cfg())");
+            for (let i = 0; i < 10; i++) {
+                const visible = await evaluate(`(async () => {
+                    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                    const panel = $("cbGuide").getBoundingClientRect();
+                    const controls = [...document.querySelectorAll(".cb-guide-target")].filter(el => el.offsetHeight);
+                    const accessible = controls.every(el => {
+                        const r = el.getBoundingClientRect();
+                        return r.top >= 0 && r.bottom <= innerHeight &&
+                           (r.bottom <= panel.top || r.top >= panel.bottom || r.right <= panel.left || r.left >= panel.right);
+                    });
+                    return controls.length > 0 && accessible && panel.left >= 0 && panel.right <= innerWidth &&
+                        panel.top >= 0 && panel.bottom <= innerHeight && !$("cbGuide").hidden;
+                })()`);
+                assert(visible, `Guide blocks controls at step ${i + 1}, ${width}x${height}`);
+                await evaluate("$('cbGuideNext').click()");
+            }
+            assert.equal(await evaluate("JSON.stringify(cfg())"), before);
+            assert(await evaluate("$('cbGuide').hidden && !document.querySelector('.cb-guide-target')"));
+        }
+        await send("Emulation.clearDeviceMetricsOverride");
+        await evaluate("$('cbGuideStart').click(); $('cbGuideNext').click(); $('cbGuidePrev').click()");
+        assert(await evaluate("$('cbDrop').classList.contains('cb-guide-target')"));
+        await send("Input.dispatchKeyEvent", {type: "keyDown", key: "Escape", code: "Escape"});
+        assert(await evaluate("$('cbGuide').hidden && !$('cbGuideStart').disabled"));
+        await evaluate("$('cbGuideStart').click()");
         await evaluate(`(async () => {
             const canvas = document.createElement("canvas"); canvas.width=240; canvas.height=320;
             const ctx=canvas.getContext("2d"); ctx.fillStyle="#b08968"; ctx.fillRect(0,0,240,320);
@@ -63,6 +94,8 @@ async function run(browser) {
             const input = document.querySelector("#cbFile"); input.files = data.files; input.dispatchEvent(new Event("change"));
         })()`);
         await until(() => evaluate("!document.querySelector('#cbExportAll').disabled"), "background imports");
+        await evaluate("$('cbGuideExit').click()");
+        assert(await evaluate("$('cbGuide').hidden && state.bgs.length === 2 && !$('cbExportAll').disabled"));
         await evaluate(`(() => {
             for (const [id,v] of Object.entries({cbPrefix:"第",cbSuffix:"集",cbNumStyle:"cn",cbByFilename:true,
                 cbOverrideOn:true,cbOverrides:"8=大结局",cbFnameTpl:"{name}_{label}",cbTitle:"测试剧",

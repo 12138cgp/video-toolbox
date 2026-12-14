@@ -2,13 +2,15 @@
 
 面向短剧整理和批量视频交付的 Windows 桌面工具。用一个中文界面完成规格统一、批量改名、EP 分卷打包、片头封面和多集拼接。
 
-**版本：1.3.2（Beta） · 作者：Freegive · Windows x64 · Python 3.12 / Tkinter / FFmpeg**
+**版本：1.3.3（Beta） · 作者：Freegive · Windows x64 · Python 3.12 / Tkinter / FFmpeg**
 
 **源码公开 · 仅限非商业用途（PolyForm Noncommercial 1.0.0）**。商业使用不在授权范围，具体以 [LICENSE](LICENSE) 为准。
 
 素材处理在本机完成，不需要账号或云服务。首次准备依赖需要联网，准备完成后可离线使用。当前提供源码，可按下文运行或自行打包。
 
 ## 功能
+
+点左侧「使用指南」可播放 11 分 37 秒的中文视频教程，也可以在各个功能页点「操作引导」，对照高亮控件逐步操作。视频随程序提供，支持离线播放。
 
 Windows 版从 1.3.0 开始提供「检查更新」。第一次请安装支持更新的版本，后续可在工具箱内查看发行说明并下载、重启安装。[项目发布页](https://github.com/12138cgp/video-toolbox/releases)
 

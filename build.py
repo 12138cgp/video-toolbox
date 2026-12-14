@@ -34,6 +34,7 @@ NVENC_SUPPORT = PROJECT_ROOT / "nvenc_support.py"
 DURATION_STATS = PROJECT_ROOT / "duration_stats.py"
 VIDEO_CONCAT = PROJECT_ROOT / "video_concat.py"
 FOLDER_PICKER = PROJECT_ROOT / "folder_picker.py"
+GUIDE_DIR = PROJECT_ROOT / "assets" / "guide"
 ICON = PROJECT_ROOT / "icon.ico"
 VERSION_FILE = PROJECT_ROOT / "version.txt"
 USER_GUIDE = PROJECT_ROOT / "使用说明.txt"
@@ -142,6 +143,11 @@ def preflight() -> None:
         (FOLDER_PICKER, "文件夹选择窗口"),
         (PROJECT_ROOT / "update_helper.ps1", "Windows 更新助手"),
         (PROJECT_ROOT / "assets" / "cover-batch" / "index.html", "封面编辑器"),
+        (PROJECT_ROOT / "assets" / "cover-batch" / "cover-guide.js", "封面操作引导"),
+        (PROJECT_ROOT / "guided_tour.py", "桌面操作引导"),
+        (PROJECT_ROOT / "tutorial.py", "视频章节和引导步骤"),
+        (GUIDE_DIR / "player.html", "离线教程播放器"),
+        (GUIDE_DIR / "tutorial.mp4", "视频教程"),
         (ICON, "图标 icon.ico"),
         (VERSION_FILE, "Windows 版本信息 version.txt"),
         (USER_GUIDE, "使用说明"),
@@ -167,6 +173,8 @@ def preflight() -> None:
         compile(DURATION_STATS.read_bytes(), str(DURATION_STATS), "exec")
         compile(VIDEO_CONCAT.read_bytes(), str(VIDEO_CONCAT), "exec")
         compile(FOLDER_PICKER.read_bytes(), str(FOLDER_PICKER), "exec")
+        for name in ("guided_tour.py", "tutorial.py"):
+            compile((PROJECT_ROOT / name).read_bytes(), name, "exec")
     except (OSError, SyntaxError) as exc:
         fail(f"应用源码未通过语法检查：{exc}")
 
@@ -221,6 +229,8 @@ def pyinstaller_command(mode: str, stage: Path, work: Path, spec: Path) -> list[
         "video_concat",
         "--add-data",
         f"{PROJECT_ROOT / 'assets' / 'cover-batch'}{os.pathsep}assets/cover-batch",
+        "--add-data",
+        f"{GUIDE_DIR}{os.pathsep}assets/guide",
         "--add-data",
         f"{PROJECT_ROOT / 'update_helper.ps1'}{os.pathsep}.",
         "--distpath",

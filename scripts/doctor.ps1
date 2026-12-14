@@ -42,11 +42,11 @@ Write-Host "`n== Source and metadata =="
 $SourceCheck = @'
 import pathlib,sys
 root=pathlib.Path(sys.argv[1])
-for name in ('video_normalizer.py','nvenc_support.py','duration_stats.py','video_concat.py','folder_picker.py','cover_editor.py','update_ui.py','update_release.py','update_install.py','build.py'):
+for name in ('video_normalizer.py','nvenc_support.py','duration_stats.py','video_concat.py','folder_picker.py','cover_editor.py','guided_tour.py','tutorial.py','update_ui.py','update_release.py','update_install.py','build.py'):
     path=root/name
     compile(path.read_bytes(),str(path),'exec')
     print(name+': syntax OK')
-for name in ('LICENSE','NOTICE','THIRD_PARTY_NOTICES.md','vendor/ffmpeg/BUILD_INFO.txt','vendor/ffmpeg/LICENSE.txt','vendor/ffmpeg/compat/BUILD_INFO.txt','vendor/ffmpeg/compat/LICENSE.txt','vendor/ffmpeg/compat/GYAN-README.txt'):
+for name in ('LICENSE','NOTICE','THIRD_PARTY_NOTICES.md','assets/guide/tutorial.mp4','assets/guide/player.html','assets/cover-batch/cover-guide.js','vendor/ffmpeg/BUILD_INFO.txt','vendor/ffmpeg/LICENSE.txt','vendor/ffmpeg/compat/BUILD_INFO.txt','vendor/ffmpeg/compat/LICENSE.txt','vendor/ffmpeg/compat/GYAN-README.txt'):
     path=root/name
     assert path.is_file() and path.stat().st_size, 'Missing or empty: '+name
 sys.path.insert(0,str(root))

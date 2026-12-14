@@ -230,6 +230,7 @@
     </style>
     <link rel="stylesheet" href="cover-ui.css">
     <link rel="stylesheet" href="cover-theme.css">
+    <script defer src="cover-guide.js"></script>
 </head>
 
 <body>
@@ -237,6 +238,7 @@
         <div class="cb-head">
             <h1 data-i18n="cover.title">封面批量生成器</h1>
             <span class="sub" data-i18n="cover.subtitle">上传背景 → 排版与编号 → 预览导出</span>
+            <button type="button" class="cb-chip" id="cbGuideStart" aria-controls="cbGuide" aria-expanded="false">操作引导</button>
         </div>
 
         <div class="cb-grid">
@@ -1055,7 +1057,7 @@
         function lockEditor(locked) {
             if (locked) {
                 document.querySelectorAll("input, select, textarea, button").forEach(el => {
-                    if (el.id === "cbCancel") return;
+                    if (el.id === "cbCancel" || el.closest("#cbGuide")) return;
                     disabledBeforeExport.set(el, el.disabled); el.disabled = true;
                 });
             } else {
@@ -1393,6 +1395,21 @@
         if (document.fonts && document.fonts.ready) document.fonts.ready.then(updatePreview);
         updateEpPreview();
     </script>
+    <aside id="cbGuide" hidden aria-label="封面操作引导">
+        <header>
+            <span id="cbGuideCount"></span>
+            <button type="button" class="cb-chip" id="cbGuideExit" title="退出操作引导（Esc）">退出</button>
+        </header>
+        <div aria-live="polite" aria-atomic="true">
+            <h2 id="cbGuideTitle"></h2>
+            <p id="cbGuideText"></p>
+        </div>
+        <footer>
+            <button type="button" class="cb-chip" id="cbGuideLocate">定位控件</button>
+            <button type="button" class="cb-chip" id="cbGuidePrev">上一步</button>
+            <button type="button" class="cb-btn cb-btn-primary" id="cbGuideNext">下一步</button>
+        </footer>
+    </aside>
 </body>
 
 </html>

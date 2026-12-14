@@ -6,3 +6,4 @@
 *.bat text eol=crlf
 *.png binary
 *.ico binary
+assets/guide/tutorial.mp4 binary

@@ -20,6 +20,8 @@
 
 | 入口 | 重点 |
 | --- | --- |
+| `t_guided_tour.py`、`t_guide_integration.py` | 实际窗口逐步定位、进入和退出引导、保留用户输入、视频章节链接、封面编辑器入口 |
+| `t_guide_player.py` | 用本机 Edge 和 Playwright 在离线状态核对八个章节、倍速、暂停、重播和窄屏布局 |
 | `t_normalize_safety.py` | 输出与原片冲突、扫描后替换素材、编码与帧率一致性、补静音的视频包哈希、批量日志 |
 | `t_batch_integrity.py` | 改名与撤回冲突、打包清单变化和分卷边界 |
 | `t_update_release.py`、`t_update_ui.py` | 正式版和包型识别、下载校验、取消、网络失败，以及更新按钮的状态 |

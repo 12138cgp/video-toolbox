@@ -34,6 +34,8 @@ from duration_stats import (
 )
 from folder_picker import choose_folder
 from cover_editor import open_editor
+from guided_tour import GuidedTour
+from tutorial import LESSONS, open_tutorial, tour_steps
 from update_ui import UpdateWindow
 from video_concat import (
     ConcatCancelled, ConcatError, build_plan as build_concat_plan,
@@ -209,7 +211,7 @@ ICON_B64 = {
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 APP_NAME = "视频工具箱"
-APP_VER = "Beta 1.3.2"
+APP_VER = "Beta 1.3.3"
 APP_AUTHOR = "Freegive"
 
 _TMP_SEQ = 0
@@ -1041,7 +1043,7 @@ class App(tk.Tk):
         ("maker", "批量制作封面", "给底图排版、编集号并导出封面"),
         ("cover", "加／去片头封面", "按序号一一配对，给片头加封面或从片头去掉封面"),
         ("concat", "多集拼接", "把同一文件夹里的多集视频，按集号顺序合成一个 MP4"),
-        ("guide", "使用指南", "每个功能什么时候用、怎么用、哪里容易踩坑"),
+        ("guide", "使用指南", "看视频、跟着引导操作，或查阅文字说明"),
     ]
 
     def _build_ui(self):
@@ -1066,6 +1068,9 @@ class App(tk.Tk):
                  font=ui_font(F["small"])).pack(anchor="w")
 
         self.pages, self.nav_items, self.page_body = {}, {}, {}
+        self.tour = GuidedTour(self)
+        self.current_page = None
+        self.lesson_actions = {}
         self.log_views = []      # 每页各有一个日志视图，log() 同时写进去
         body = tk.Frame(shell, bg=C["bg"])
         body.pack(side="left", fill="both", expand=True)
@@ -1118,7 +1123,8 @@ class App(tk.Tk):
     def _build_page_maker(self, page):
         card = self._card(page)
         card.pack(fill="x", padx=SP["page"], pady=SP["page"])
-        self._section_title(card, "", "批量制作封面", "")
+        bar = self._section_title(card, "", "批量制作封面", "")
+        self._lesson_buttons(bar, "maker")
         self._lab(card, "导入封面底图，设置剧名、集号和文件名，再批量导出。").pack(
             anchor="w", padx=SP["card"], pady=(0, SP["row"]))
         self.btn_maker = FlatButton(card, "打开封面编辑器", kind="primary", command=self._open_cover_editor)
@@ -1126,9 +1132,9 @@ class App(tk.Tk):
         self._lab(card, "编辑器在本机浏览器中打开，可离线使用。", size=F["small"], fg=C["text3"]).pack(
             anchor="w", padx=SP["card"], pady=(0, SP["card"]))
 
-    def _open_cover_editor(self):
+    def _open_cover_editor(self, *, guided=False):
         try:
-            open_editor()
+            open_editor(guided=guided)
         except OSError as exc:
             messagebox.showerror("打开封面编辑器失败", str(exc), parent=self)
 
@@ -1215,15 +1221,88 @@ class App(tk.Tk):
         "封面的编码设置沿用「规格统一」页；多集拼接会自动判断能否直接拼接，需要统一时使用首集画幅与帧率。",
     ]
 
+    def _play_lesson(self, chapter):
+        try:
+            open_tutorial(chapter)
+        except OSError as exc:
+            messagebox.showerror("无法播放教程", str(exc), parent=self)
+
+    def _start_tour(self, key):
+        self._show_page(key)
+        if key == "maker":
+            self._open_cover_editor(guided=True)
+            return
+        title = next(title for page, title, _ in self.PAGES if page == key)
+        self.tour.start(tour_steps(self, key), title)
+
+    def _lesson_buttons(self, parent, key, *, in_guide=False):
+        box = tk.Frame(parent, bg=parent.cget("bg"))
+        box.pack(side="right" if in_guide else "left", padx=(10, 0))
+        play = "看视频" if not in_guide else f"播放  {LESSONS[key][0]}"
+        video = self._help_button(box, play, lambda: self._play_lesson(key))
+        video.pack(side="left", padx=(0, 8))
+        steps = self._help_button(box, "操作引导", lambda: self._start_tour(key), tinted=True)
+        steps.pack(side="left")
+        self.lesson_actions[key, in_guide] = (video, steps)
+
+    @staticmethod
+    def _help_button(parent, label, command, *, tinted=False):
+        return tk.Button(parent, text=label, font=ui_font(F["small"], "bold"), command=command,
+                         relief="flat", bd=0, cursor="hand2", padx=10, pady=5,
+                         bg=C["accent_bg"] if tinted else parent.cget("bg"), fg=C["accent"],
+                         activebackground=C["accent_bg"], activeforeground=C["accent_d"])
+
     def _build_page_guide(self, page):
         head = tk.Frame(page, bg=C["bg"])
         head.pack(fill="x", padx=SP["page"], pady=(SP["page"], SP["gap"]))
-        tk.Label(head, text="三分钟上手", bg=C["bg"], fg=C["text"],
+        tk.Label(head, text="使用指南", bg=C["bg"], fg=C["text"],
                  font=ui_font(F["h1"], "bold")).pack(side="left")
-        tk.Label(head, text="从左侧选择功能，按下列步骤操作",
-                 bg=C["bg"], fg=C["text3"], font=ui_font(F["small"])).pack(
-            side="left", padx=(10, 0), pady=(5, 0))
+        self.guide_toggle = self._help_button(head, "查看文字说明", self._toggle_guide)
+        self.guide_toggle.pack(side="right")
+        self.guide_video = tk.Frame(page, bg=C["bg"])
+        self.guide_video.pack(fill="x")
+        video_bar = self._card(self.guide_video)
+        video_bar.pack(fill="x", padx=SP["page"], pady=(0, SP["gap"]))
+        self.full_tutorial = FlatButton(video_bar, "播放完整教程   11:37", kind="primary",
+                                        command=lambda: self._play_lesson("all"))
+        self.full_tutorial.pack(side="right", padx=SP["card"], pady=SP["card"])
+        self._lab(video_bar, "视频教程", size=F["h2"], bold=True, fg=C["text"]).pack(
+            anchor="w", padx=SP["card"], pady=(SP["card"], 4))
+        self._lab(video_bar, "中文旁白和字幕 · 1.3.1 实机录制 · 在浏览器中离线播放",
+                  size=F["small"]).pack(anchor="w", padx=SP["card"], pady=(0, SP["card"]))
+        lessons = self._card(self.guide_video)
+        lessons.pack(fill="x", padx=SP["page"], pady=(0, SP["gap"]))
+        for key, title, _ in self.PAGES:
+            if key not in LESSONS:
+                continue
+            if lessons.winfo_children():
+                tk.Frame(lessons, bg=C["line"], height=1).pack(fill="x", padx=SP["card"])
+            row = tk.Frame(lessons, bg=C["card"])
+            row.pack(fill="x", padx=SP["card"], pady=SP["row"] + 3)
+            self._lesson_buttons(row, key, in_guide=True)
+            name = self._lab(row, title, bold=True, fg=C["text"])
+            name.config(width=16, anchor="w")
+            name.pack(side="left")
+            self._lab(row, LESSONS[key][1], size=F["small"]).pack(side="left", padx=14)
+        more = tk.Frame(self.guide_video, bg=C["bg"])
+        more.pack(fill="x", padx=SP["page"], pady=(0, SP["page"]))
+        for name, key in (("启动与版本", "intro"), ("使用指南与检查更新", "guide")):
+            self._help_button(more, name, lambda k=key: self._play_lesson(k)).pack(side="left")
+        self.guide_text = tk.Frame(page, bg=C["bg"])
+        self._build_text_guide(self.guide_text)
 
+    def _toggle_guide(self):
+        if self.guide_video.winfo_manager():
+            self.guide_video.pack_forget()
+            self.guide_text.pack(fill="x")
+            self.guide_toggle.config(text="返回视频与操作引导")
+        else:
+            self.guide_text.pack_forget()
+            self.guide_video.pack(fill="x")
+            self.guide_toggle.config(text="查看文字说明")
+        self.pages["guide"].cv.yview_moveto(0)
+
+    def _build_text_guide(self, page):
         card = self._card(page)
         card.pack(fill="x", padx=SP["page"], pady=(0, SP["gap"]))
         self._section_title(card, "0", "文件命名规范",
@@ -1349,8 +1428,13 @@ class App(tk.Tk):
 
         FlatButton(btns, "直接开始", kind="primary", width=9, pady=6,
                    command=close).pack(side="right")
-        FlatButton(btns, "先看使用指南", kind="normal", width=12, pady=6,
+        FlatButton(btns, "跟着操作", kind="normal", width=9, pady=6,
                    command=lambda: close("guide")).pack(side="right", padx=(0, 10))
+        def watch():
+            close("guide")
+            self._play_lesson("all")
+        FlatButton(btns, "看视频教程", kind="normal", width=10, pady=6,
+                   command=watch).pack(side="right", padx=(0, 10))
 
         top.protocol("WM_DELETE_WINDOW", close)
         top.update_idletasks()
@@ -1364,6 +1448,11 @@ class App(tk.Tk):
             pass
 
     def _show_page(self, key):
+        if key != self.current_page:
+            self.tour.stop()
+            self.current_page = key
+        if key == "guide" and self.guide_text.winfo_manager():
+            self._toggle_guide()
         for k, pg in self.pages.items():
             if k == key:
                 pg.pack(fill="both", expand=True)
@@ -1382,8 +1471,7 @@ class App(tk.Tk):
         head.pack(fill="x", padx=SP["page"], pady=(SP["page"], SP["gap"]))
         tk.Label(head, text="规格统一", bg=C["bg"], fg=C["text"],
                  font=ui_font(F["h1"], "bold")).pack(side="left")
-        tk.Label(head, text="扫描 → 分类 → 按类处理", bg=C["bg"], fg=C["text3"],
-                 font=ui_font(F["small"])).pack(side="left", padx=(10, 0), pady=(5, 0))
+        self._lesson_buttons(head, "norm")
         self.lbl_env = tk.Label(head, text="", bg=C["bg"], fg=C["text3"],
                                 font=ui_font(F["small"]))
         self.lbl_env.pack(side="right")
@@ -1429,6 +1517,7 @@ class App(tk.Tk):
         self.lbl_ratio.pack(side="left")
 
         r = tk.Frame(f1, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["row"]))
+        self.norm_encoding = r
         self._lab(r, "比例容差").pack(side="left")
         self.var_tol = tk.StringVar()
         e = ttk.Entry(r, textvariable=self.var_tol, width=6, font=ui_font(F["body"]))
@@ -1477,6 +1566,10 @@ class App(tk.Tk):
         for label, var, cmd in (("输入文件夹", "var_indir", self._pick_indir),
                                 ("输出文件夹", "var_outdir", self._pick_outdir)):
             r = tk.Frame(f2, bg=C["card"])
+            if var == "var_indir":
+                self.norm_input = r
+            else:
+                self.norm_output = r
             r.pack(fill="x", padx=SP["card"], pady=(0, SP["row"]))
             self._lab(r, label, size=F["small"]).pack(side="left")
             setattr(self, var, tk.StringVar())
@@ -1564,6 +1657,7 @@ class App(tk.Tk):
 
         r = tk.Frame(box_asp, bg=C["err_bg"]); r.pack(fill="x", padx=11, pady=(0, 3))
         self.var_fit = tk.StringVar()
+        self.norm_fit = r
         for txt, val in (("补黑边", "pad"), ("裁切", "crop"), ("拉伸", "stretch")):
             RadioBox(r, txt, self.var_fit, val, bg=C["err_bg"]).pack(side="left", padx=(0, 10))
         r = tk.Frame(box_asp, bg=C["err_bg"]); r.pack(fill="x", padx=11, pady=(0, 10))
@@ -1758,6 +1852,7 @@ class App(tk.Tk):
         head.pack(fill="x", padx=SP["page"], pady=(SP["page"], SP["gap"]))
         tk.Label(head, text="批量改名", bg=C["bg"], fg=C["text"],
                  font=ui_font(F["h1"], "bold")).pack(side="left")
+        self._lesson_buttons(head, "rename")
         tk.Label(head, text="先预览再执行，执行完还能一键撤回", bg=C["bg"], fg=C["text3"],
                  font=ui_font(F["small"])).pack(side="left", padx=(10, 0), pady=(5, 0))
 
@@ -1765,6 +1860,7 @@ class App(tk.Tk):
         f1 = self._card(page)
         f1.pack(fill="x", padx=SP["page"])
         self._section_title(f1, "1", "选文件夹", "")
+        self.rename_scope = f1
 
         r = tk.Frame(f1, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["row"]))
         self._lab(r, "文件夹", size=F["small"]).pack(side="left")
@@ -1787,6 +1883,7 @@ class App(tk.Tk):
         f2 = self._card(page)
         f2.pack(fill="x", padx=SP["page"], pady=(SP["gap"], 0))
         self._section_title(f2, "2", "改名方式", "选一种，下面填对应的内容")
+        self.rename_rules = f2
 
         r = tk.Frame(f2, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["row"]))
         self.var_rn_mode = tk.StringVar(value="prefix")
@@ -2365,6 +2462,7 @@ class App(tk.Tk):
         head.pack(fill="x", padx=SP["page"], pady=(SP["page"], SP["gap"]))
         tk.Label(head, text="分卷打包", bg=C["bg"], fg=C["text"],
                  font=ui_font(F["h1"], "bold")).pack(side="left")
+        self._lesson_buttons(head, "pack")
         tk.Label(head, text="按 EP、Episode 或第几集排序，按大小分卷", bg=C["bg"],
                  fg=C["text3"], font=ui_font(F["small"])).pack(
             side="left", padx=(10, 0), pady=(5, 0))
@@ -2376,6 +2474,7 @@ class App(tk.Tk):
         r = tk.Frame(f1, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["row"]))
         self._lab(r, "文件夹", size=F["small"]).pack(side="left")
         self.var_pk_dir = tk.StringVar()
+        self.pack_input = r
         ttk.Entry(r, textvariable=self.var_pk_dir, font=ui_font(F["body"])).pack(
             side="left", fill="x", expand=True, padx=(8, 6))
         FlatButton(r, "浏览", kind="normal", pady=4, command=self._pk_pick).pack(side="left")
@@ -2383,12 +2482,14 @@ class App(tk.Tk):
         r = tk.Frame(f1, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["row"]))
         self._lab(r, "范围", size=F["small"]).pack(side="left", padx=(0, 8))
         self.var_pk_mode = tk.StringVar(value="single")
+        self.pack_scope = r
         RadioBox(r, "就打包这个文件夹", self.var_pk_mode, "single").pack(side="left", padx=(0, 14))
         RadioBox(r, "把每个子文件夹各打成一套", self.var_pk_mode, "batch").pack(side="left")
 
         r = tk.Frame(f1, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["card"]))
         self._lab(r, "每卷上限", size=F["small"]).pack(side="left")
         self.var_pk_size = tk.StringVar(value="1.9")
+        self.pack_options = r
         ttk.Entry(r, textvariable=self.var_pk_size, width=6,
                   font=ui_font(F["body"])).pack(side="left", padx=(8, 4))
         self._lab(r, "GB", fg=C["text3"], size=F["small"]).pack(side="left", padx=(0, 16))
@@ -2745,6 +2846,7 @@ class App(tk.Tk):
         head.pack(fill="x", padx=SP["page"], pady=(SP["page"], SP["gap"]))
         self._lab(head, "多集拼接", size=F["h1"], bold=True,
                   fg=C["text"], bg=C["bg"]).pack(side="left")
+        self._lesson_buttons(head, "concat")
         self._lab(head, "按集号顺序，合成一个完整 MP4", size=F["small"],
                   fg=C["text3"], bg=C["bg"]).pack(side="left", padx=12)
 
@@ -3006,6 +3108,7 @@ class App(tk.Tk):
         head.pack(fill="x", padx=SP["page"], pady=(SP["page"], SP["gap"]))
         tk.Label(head, text="封面", bg=C["bg"], fg=C["text"],
                  font=ui_font(F["h1"], "bold")).pack(side="left")
+        self._lesson_buttons(head, "cover")
         tk.Label(head, text="按序号一一配对，加在片头或从片头去掉", bg=C["bg"],
                  fg=C["text3"], font=ui_font(F["small"])).pack(
             side="left", padx=(10, 0), pady=(5, 0))
@@ -3020,6 +3123,7 @@ class App(tk.Tk):
 
         r = tk.Frame(f1, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["row"]))
         self.var_cv_op = tk.StringVar(value="add")
+        self.cover_mode = r
         RadioBox(r, "加封面", self.var_cv_op, "add",
                  command=self._cv_op_changed).pack(side="left", padx=(0, 18))
         RadioBox(r, "去封面", self.var_cv_op, "del",
@@ -3047,6 +3151,7 @@ class App(tk.Tk):
         r = tk.Frame(f1, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["row"]))
         self._lab(r, "画质", size=F["small"]).pack(side="left", padx=(0, 8))
         self.var_cv_quality = tk.StringVar(value="lossless")
+        self.cover_quality = r
         RadioBox(r, "无损（原片不重编码，推荐）", self.var_cv_quality, "lossless").pack(
             side="left", padx=(0, 14))
         RadioBox(r, "整条重编码", self.var_cv_quality, "reencode").pack(side="left")
@@ -5576,6 +5681,7 @@ class App(tk.Tk):
     # ---------------- 关闭 ----------------
 
     def destroy(self):
+        self.tour.stop()
         for timer in (self._pump_timer, self._welcome_timer):
             if timer is not None:
                 self.after_cancel(timer)
