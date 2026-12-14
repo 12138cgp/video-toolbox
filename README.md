@@ -2,7 +2,7 @@
 
 面向短剧整理和批量视频交付的 Windows 桌面工具。用一个中文界面完成规格统一、批量改名、EP 分卷打包、片头封面和多集拼接。
 
-**版本：1.3.1（Beta） · 作者：Freegive · Windows x64 · Python 3.12 / Tkinter / FFmpeg**
+**版本：1.3.2（Beta） · 作者：Freegive · Windows x64 · Python 3.12 / Tkinter / FFmpeg**
 
 **源码公开 · 仅限非商业用途（PolyForm Noncommercial 1.0.0）**。商业使用不在授权范围，具体以 [LICENSE](LICENSE) 为准。
 

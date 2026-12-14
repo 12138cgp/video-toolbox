@@ -5,6 +5,7 @@
 多帧封面、跑到一半中止。
 """
 import json, os, shutil, subprocess, sys, threading
+from array import array
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -13,7 +14,8 @@ WORK_ROOT = Path(os.environ.get("VIDEO_TOOLBOX_TEST_ROOT", Path(__file__).parent
 B = WORK_ROOT / "cvx"
 FF, FP = shutil.which("ffmpeg"), shutil.which("ffprobe")
 SCN = sys.argv[1] if len(sys.argv) > 1 else "all"
-CASES = ["delnonkey", "forcereenc", "noaudio", "multiframe", "cancel", "badframes"]
+CASES = ["delnonkey", "forcereenc", "noaudio", "multiframe", "cancel", "badframes",
+         "timeline", "selected_stream", "cancel_publish"]
 
 if SCN == "all":
     shutil.rmtree(B, ignore_errors=True); B.mkdir(parents=True)
@@ -155,6 +157,73 @@ if SCN == "delnonkey":
         after = frames_of(out)
         check("真的少了 5 帧（不是一帧没动）", abs((before - after) - 5) <= 1,
               "%d -> %d（少了 %d）" % (before, after, before - after))
+    app.destroy()
+
+elif SCN == "timeline":
+    print("[变帧率和音轨延迟] 按首个保留画面的实际时间裁音频")
+    S.mkdir(exist_ok=True)
+    source = ("color=c=red:s=320x180:d=1:r=30[r];color=c=blue:s=320x180:d=1:r=30[b];"
+              "[r][b]concat=n=2:v=1:a=0,fps=30")
+    for name, audio_offset, filters in (
+            ("EP01.mp4", 0, ["-vf", r"select=if(lt(t\,1)\,not(mod(n\,3))\,1)",
+                             "-af", r"volume=0:enable=lt(t\,0.99)"]),
+            ("EP02.mp4", 0.7, [])):
+        subprocess.run([FF, "-v", "error", "-y", "-f", "lavfi", "-i", source,
+                        "-itsoffset", str(audio_offset), "-f", "lavfi", "-i",
+                        "sine=frequency=440:sample_rate=48000:duration=2", *filters,
+                        "-c:v", "libx264", "-g", "300", "-sc_threshold", "0",
+                        "-fps_mode:v", "passthrough", "-c:a", "aac", str(S / name)], check=True)
+    app = newapp()
+    run_cover(app, S, None, O, "del", 10)
+    for name, expected_start in (("EP01.mp4", 0), ("EP02.mp4", 0.7 - 10 / 30)):
+        out = O / name
+        check(name + " 只减去指定画面", frames_of(out) == frames_of(S / name) - 10)
+        sound = array("h", sh(FF, "-v", "error", "-i", str(out), "-map", "0:a:0",
+                              "-ac", "1", "-ar", "48000", "-f", "s16le", "-").stdout)
+        start = next((i / 48000 for i, sample in enumerate(sound) if abs(sample) > 1200), -1)
+        check(name + " 声音起点与画面一致", abs(start - expected_start) < 0.015, start)
+    app.destroy()
+
+elif SCN == "selected_stream":
+    print("[多视频轨] 加封面和去封面都要使用选中的主画面")
+    S.mkdir(exist_ok=True)
+    src = S / "EP01.mp4"
+    subprocess.run([FF, "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "color=red:s=160x90:r=12:d=1", "-f", "lavfi", "-i",
+                    "color=blue:s=320x180:r=24:d=1", "-map", "0:v", "-map", "1:v",
+                    "-c:v", "libx264", str(src)], check=True)
+    mkimg(Cv / "01.jpg", 320, 180)
+    app = newapp()
+    for op, expected in (("del", 23), ("add", 25)):
+        run_cover(app, S, Cv, O / op, op, 1)
+        dest = O / op / src.name
+        check(op + " 帧数取自主轨", frames_of(dest) == expected)
+        if dest.is_file():
+            info = app._probe(dest)
+            check(op + " 尺寸取自主轨", (info["w"], info["h"]) == (320, 180))
+            pixel = sh(FF, "-v", "error", "-i", str(dest), "-ss", "0.25",
+                       "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24",
+                       "-f", "rawvideo", "-").stdout
+            check(op + " 输出蓝色主画面", len(pixel) == 3 and pixel[2] > 200 and pixel[0] < 40)
+    app.destroy()
+
+elif SCN == "cancel_publish":
+    print("[无损加封面] 复核接缝时取消，旧成品必须保留")
+    mkv(S / "EP01.mp4", w=320, h=180, dur=1)
+    mkimg(Cv / "01.jpg", 320, 180)
+    old = O / "EP01.mp4"
+    mkv(old, w=160, h=90, dur=1)
+    before = old.read_bytes()
+    app = newapp()
+    app.var_cv_over.set(True)
+    def stop_at_head_check(path):
+        app.on_cancel()
+        return "校验已中止"
+    app._cv_head_ok = stop_at_head_check
+    run_cover(app, S, Cv, O)
+    check("在接缝校验时中止", app.cancel_flag.is_set())
+    check("旧成品仍完整", old.is_file() and old.read_bytes() == before)
+    check("已清理临时文件", not list(O.glob("*.part")))
     app.destroy()
 
 elif SCN == "forcereenc":

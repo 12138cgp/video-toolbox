@@ -59,7 +59,7 @@ async function run(browser) {
             const ctx=canvas.getContext("2d"); ctx.fillStyle="#b08968"; ctx.fillRect(0,0,240,320);
             const blob = await new Promise(r => canvas.toBlob(r));
             const data = new DataTransfer();
-            for (const n of ["背景07.png", "背景08.png"]) data.items.add(new File([blob], n, {type:"image/png"}));
+            for (const n of ["LoveStoryEP07_1080p.png", "海岸第八集_v2.png"]) data.items.add(new File([blob], n, {type:"image/png"}));
             const input = document.querySelector("#cbFile"); input.files = data.files; input.dispatchEvent(new Event("change"));
         })()`);
         await until(() => evaluate("!document.querySelector('#cbExportAll').disabled"), "background imports");
@@ -89,7 +89,7 @@ async function run(browser) {
             }
             return {names, info};
         })()`);
-        assert.deepEqual(verified.names, ["背景07_第七集.psd","背景08_大结局.psd"]);
+        assert.deepEqual(verified.names, ["LoveStoryEP07_1080p_第七集.psd","海岸第八集_v2_大结局.psd"]);
         for(const entry of verified.info) assert.deepEqual(entry, ["8BPS",320,240,4]);
         await until(() => evaluate("!document.querySelector('#cbExportAll').disabled"), "PSD completion");
         // The same form can convert without labels. Duplicate template names must keep both outputs.
@@ -111,6 +111,42 @@ async function run(browser) {
             return output;
         })()`);
         assert.deepEqual(webps, {"同名.webp":"WEBP","同名_2.webp":"WEBP"});
+        await send("Page.reload");
+        await until(() => evaluate("typeof loadFiles === 'function' && document.readyState === 'complete' && !state.bgs.length"), "fresh editor");
+        assert.deepEqual(await evaluate("['海岸_03_4K.png','贴图_07_1920x1080_v3.jpg','预览_1080p.png','Scene04.png','LoveStoryEpisode5.png'].map(filenameEpisode)"),
+                         [3,7,null,4,5]);
+        const imported = await evaluate(`(async () => {
+            const canvas = document.createElement("canvas"); canvas.width=150; canvas.height=240;
+            const blob = await new Promise(resolve=>canvas.toBlob(resolve));
+            let count = 0;
+            const watcher = new MutationObserver(records=>{
+                for (const record of records) count += record.addedNodes.length;
+            });
+            watcher.observe($("cbThumbs"), {childList:true});
+            const names = Array.from({length:200}, (_,i)=>"CoastEP"+(i+1)+"_1080p.png");
+            const files = names.map(name=>new File([blob], name, {type:"image/png"}));
+            $("cbByFilename").checked=true;
+            loadFiles(files.slice(0,95));
+            loadFiles(files.slice(95));
+            while(importPending) await new Promise(r=>setTimeout(r,10));
+            watcher.disconnect();
+            return {count, ordered:state.bgs.every((bg,i)=>bg.name===names[i] && bg.episode===i+1)};
+        })()`);
+        assert.deepEqual(imported,{count:200,ordered:true});
+        await until(() => evaluate("!$('cbExportAll').disabled"), "bulk preview");
+        await evaluate(`(async()=>{
+            const blob=await (await fetch(state.bgs[0].url)).blob();
+            loadFiles([new File([blob],"剧名EP01_720p.png",{type:"image/png"})]);
+        })()`);
+        await until(() => evaluate("$('cbNumberIssue').textContent.includes('重复') && $('cbExportAll').disabled"), "duplicate episode blocked");
+        await evaluate(`(async()=>{
+            $('cbThumbs').lastElementChild.querySelector("button").click();
+            const blob=await (await fetch(state.bgs[0].url)).blob();
+            loadFiles([new File([blob],"剧名EP15_第16集.png",{type:"image/png"})]);
+        })()`);
+        await until(() => evaluate("$('cbNumberIssue').textContent.includes('冲突') && $('cbExportAll').disabled"), "conflicting episode blocked");
+        await evaluate("$('cbByFilename').click()");
+        await until(() => evaluate("!$('cbExportAll').disabled && !$('cbNumberIssue').textContent"), "switch back to consecutive numbering");
         assert.deepEqual(errors, []); assert.deepEqual(remote, []);
         console.log("PASS offline editor: filename episode numbers, overrides, Chinese labels, layered PSD, WebP conversion and collision-safe ZIPs.");
     } finally {

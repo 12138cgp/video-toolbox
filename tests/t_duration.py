@@ -464,6 +464,9 @@ class ScanApp(FakeApp):
     def _out_dir_from_cfg(self):
         return Path(self.cfg["in_dir"]) / "output"
 
+    def _compute_out_dir(self):
+        return Path(self.var_indir.get()) / "output"
+
     def _probe(self, path, cancel_event=None):
         self.probed.append(path)
         if self.cancel_during_probe:

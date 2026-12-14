@@ -166,6 +166,16 @@ with tempfile.TemporaryDirectory(prefix="concat_", dir=WORK_ROOT) as temporary:
         (fallback / name).touch()
     check("无显式标记采用文件名最后一组数字",
           [episode.number for episode in vc.discover_episodes(fallback)] == [1, 2, 10])
+    for filename, expected in (
+        ("LoveStoryEP01_1080p.mp4", 1), ("LoveStoryep02_720p.mp4", 2),
+        ("SeaEpisode-004_v2.mov", 4), ("短剧第十二集_1080P.mp4", 12),
+        ("S02E08_4k.mp4", 8), ("剧_037_1920x1080_v2.mp4", 37),
+        ("仅清晰度_720p.mp4", None), ("Scene03_v5.mp4", 3),
+        ("短剧_03_4K.mp4", 3), ("影集_05_1080p60.mp4", 5),
+    ):
+        check("区分集号、分辨率与版本 " + filename, vc._episode_number(Path(filename)) == expected)
+    check("无标记时打包不取普通数字", vc.explicit_episode_number("Scene04") is None)
+    rejected("中英文集号冲突", lambda: vc.explicit_episode_number("LoveStoryEP01_第二集"))
 
     invalid = root / "invalid"
     invalid.mkdir()
@@ -253,6 +263,31 @@ with tempfile.TemporaryDirectory(prefix="concat_", dir=WORK_ROOT) as temporary:
     concatenate(varying_plan, varying_output)
     assert_media("统一参数", varying_output, 3, [(0.5, 0), (1.5, 1), (2.5, 2)],
                  size=(160, 120), fps=10)
+
+    print("\n[4a] 首个画面和首个声音的时间差保留")
+    offset = root / "offset"
+    offset.mkdir()
+    late_video = offset / "LoveStoryEP01_1080p.mp4"
+    late_sound = offset / "LoveStoryEP02_720p.mp4"
+    run(FF, "-v", "error", "-itsoffset", "0.6", "-f", "lavfi", "-i", "color=red:s=160x120:r=25:d=2",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.6",
+        "-vf", "drawbox=t=fill:color=blue:enable='gte(n,25)'", "-fps_mode", "passthrough",
+        "-c:v", "libx264", "-c:a", "aac", late_video)
+    run(FF, "-v", "error", "-f", "lavfi", "-i", "color=green:s=240x160:r=30:d=2",
+        "-itsoffset", "0.6", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=1.4",
+        "-vf", "select='lt(t,1)+not(mod(n,2))'", "-fps_mode", "vfr",
+        "-c:v", "libx264", "-c:a", "aac", late_sound)
+    offset_plan = planned(offset)
+    check("英文剧名按明确集号拼接", [c.number for c in offset_plan.clips] == [1, 2])
+    check("确认测试源画面延迟及变帧率", abs(float(offset_plan.clips[0].video["start_time"]) - .6) < .01 and
+          offset_plan.clips[1].video["avg_frame_rate"] != offset_plan.clips[1].video["r_frame_rate"])
+    check("测试源在 1.6 秒处变色", frame_rgb(late_video, 1.49)[0] > 220 and frame_rgb(late_video, 1.72)[2] > 220)
+    offset_output = outputs / "音画起点.mp4"
+    concatenate(offset_plan, offset_output)
+    assert_media("不同起点", offset_output, 4.6, [(0.2, 0), (1.49, 0), (1.72, 2), (2.8, 1)], audio=1)
+    check("第一集声音从片头开始", audio_rms(offset_output, .1) > 100)
+    check("第二集延迟的声音前段补静音", audio_rms(offset_output, 2.8) < 10)
+    check("第二集声音按原时间出现", audio_rms(offset_output, 3.4) > 100)
 
     print("\n[5] 已有输出、输入覆盖及预览后素材变化保护")
     existing_hash = hashlib.sha256(output.read_bytes()).hexdigest()

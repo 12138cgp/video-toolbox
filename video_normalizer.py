@@ -23,6 +23,7 @@ import threading
 import time
 import zipfile
 import tkinter as tk
+from contextlib import ExitStack
 from fractions import Fraction
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -36,7 +37,7 @@ from cover_editor import open_editor
 from update_ui import UpdateWindow
 from video_concat import (
     ConcatCancelled, ConcatError, build_plan as build_concat_plan,
-    concatenate, discover_episodes,
+    concatenate, discover_episodes, explicit_episode_number,
 )
 from nvenc_support import (
     best_failure,
@@ -208,7 +209,7 @@ ICON_B64 = {
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 APP_NAME = "视频工具箱"
-APP_VER = "Beta 1.3.1"
+APP_VER = "Beta 1.3.2"
 APP_AUTHOR = "Freegive"
 
 _TMP_SEQ = 0
@@ -296,6 +297,8 @@ def atomic_write(dest, produce):
     会被直接删掉（哪怕这次转码立刻失败），同时开两个实例也会互相踩。
     """
     global _TMP_SEQ
+    # 只替换本轮开始时的旧成品。生成期间另一实例刚写出的文件不能被覆盖。
+    previous = _file_stamp(dest) if dest.exists() else None
     _TMP_SEQ += 1
     # 带 .vn- 这个专属标记：回收残骸时才能只认自己的，不会误删别人的 .part
     # （浏览器的断点续传文件就叫 xxx.part）
@@ -320,7 +323,15 @@ def atomic_write(dest, produce):
         raise
     if ok and tmp.exists():
         try:
-            os.replace(tmp, dest)
+            if previous is not None:
+                if _file_stamp(dest) != previous:
+                    raise OSError(f"处理期间目标文件已变化，请核对后重试：{dest}")
+                os.replace(tmp, dest)
+            elif os.name == "nt":
+                os.rename(tmp, dest)
+            else:
+                os.link(tmp, dest)
+                tmp.unlink()
             return True, ""
         except OSError as e:
             # 目标被占用（播放器/资源管理器预览开着）时会走到这里。
@@ -661,6 +672,11 @@ class ScrollHost(tk.Frame):
                 self._shown[key] = False
 
 
+def _file_stamp(path):
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
 class Job:
     """一个待处理文件的全部已知信息。"""
 
@@ -685,6 +701,7 @@ class Job:
         self.vfr = info.get("vfr", False)
         self.status = None
         self.dest = None    # 由 _plan_dests 统一分配，避免撞名互相覆盖
+        self.source_stamp = None
 
     @property
     def has_audio(self):
@@ -744,9 +761,10 @@ class App(tk.Tk):
             self.cfg = dict(DEFAULT_CONFIG)
             self._apply_config_to_ui()
             self._pending_log.append(f"[配置] 应用设置时出错（{type(e).__name__}: {e}），已全部重置为默认")
-        self.after(100, self._pump)
+        self._pump_timer = self.after(100, self._pump)
+        self._welcome_timer = None
         if not self.cfg.get("guide_seen"):
-            self.after(320, self._welcome)
+            self._welcome_timer = self.after(320, self._welcome)
         for line in self._pending_log:
             self.log(line)
         self._pending_log = []
@@ -1088,6 +1106,10 @@ class App(tk.Tk):
         self._sync_primary()
 
     def _open_update(self):
+        if self.rn_recovery:
+            self._show_page("rename")
+            messagebox.showwarning("改名恢复未完成", "请先点击「继续恢复」，恢复完成后再更新。", parent=self)
+            return
         if self.worker and self.worker.is_alive():
             messagebox.showinfo("检查更新", "请等当前文件处理任务结束后再更新。", parent=self)
             return
@@ -1460,17 +1482,13 @@ class App(tk.Tk):
             setattr(self, var, tk.StringVar())
             ent = ttk.Entry(r, textvariable=getattr(self, var), font=ui_font(F["body"]))
             ent.pack(side="left", fill="x", expand=True, padx=(8, 6))
-            ent.bind("<KeyRelease>", lambda _e: (self._update_outdir_hint(),
-                                                 self._invalidate_scan()))
             FlatButton(r, "浏览", command=cmd, kind="normal", pady=4).pack(side="left")
 
         r = tk.Frame(f2, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["tight"]))
         self._lab(r, "留空时", size=F["small"]).pack(side="left", padx=(0, 8))
         self.var_outmode = tk.StringVar()
-        RadioBox(r, "建在旁边（同级）", self.var_outmode, "sibling",
-                 command=self._update_outdir_hint).pack(side="left", padx=(0, 12))
-        RadioBox(r, "建在里面", self.var_outmode, "inside",
-                 command=self._update_outdir_hint).pack(side="left")
+        RadioBox(r, "建在旁边（同级）", self.var_outmode, "sibling").pack(side="left", padx=(0, 12))
+        RadioBox(r, "建在里面", self.var_outmode, "inside").pack(side="left")
 
         r = tk.Frame(f2, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["row"]))
         self.lbl_outhint = tk.Label(r, text="", bg=C["card"], fg=C["text3"],
@@ -1486,6 +1504,8 @@ class App(tk.Tk):
             if _lb.winfo_pixels(_lb.cget("wraplength") or 0) != w:
                 _lb.configure(wraplength=w)
         self.lbl_outhint.bind("<Configure>", _wrap)
+        for variable in (self.var_indir, self.var_outdir, self.var_outmode):
+            variable.trace_add("write", self._directory_changed)
 
         r = tk.Frame(f2, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["card"]))
         self.var_copyok = tk.BooleanVar()
@@ -1532,7 +1552,7 @@ class App(tk.Tk):
                 anchor="w", padx=11, pady=(0, 6))
             return box, num
 
-        box_ok, self.lbl_ok = stat_card(0, "ok", "已合格", "分辨率和比例都符合，无需处理")
+        box_ok, self.lbl_ok = stat_card(0, "ok", "已合格", "尺寸合格，输出时再核对编码和帧率")
         box_res, self.lbl_res = stat_card(1, "warn", "分辨率不符", "比例是对的，直接缩放到目标")
         box_asp, self.lbl_asp = stat_card(2, "err", "比例不符", "需要决定怎么塞进目标画幅")
 
@@ -1923,6 +1943,10 @@ class App(tk.Tk):
         self.rn_plan = []
         self.rn_checked = {}
         self.rn_history = []
+        self.rn_recovery = []
+        self.rn_vars = [value for key, value in vars(self).items() if key.startswith("var_rn_")]
+        for variable in self.rn_vars:
+            variable.trace_add("write", self._rn_invalidate)
         self._rn_mode_changed()
 
     def _rn_mode_changed(self):
@@ -2092,13 +2116,40 @@ class App(tk.Tk):
                      if it[2] or Path(it[1]).suffix.lower() in VIDEO_EXTS]
         return items
 
+    def _rn_invalidate(self, *_):
+        self.rn_key = None
+        self.rn_plan.clear()
+        self.rn_checked.clear()
+        self.tree_rn.delete(*self.tree_rn.get_children())
+        self.btn_rn_go.config(state="disabled")
+        self.btn_rn_go.set_kind("normal")
+        self.btn_rn_prev.set_kind("primary")
+        self.lbl_rn_stat.config(text="请重新预览", fg=C["text3"])
+
+    @staticmethod
+    def _rn_stamp(path):
+        st = path.lstat()
+        # 子文件改名会改变父目录的修改时间；目录只验证身份。
+        return (st.st_dev, st.st_ino, st.st_mode,
+                None if path.is_dir() else (st.st_size, st.st_mtime_ns))
+
+    def _rn_snapshot(self, items):
+        return {Path(parent) / name: self._rn_stamp(Path(parent) / name)
+                for parent, name, _ in items}
+
     def _rn_preview(self, keep_msg=False):
+        self._rn_invalidate()
         folder = self.var_rn_dir.get().strip()
         if not folder or not os.path.isdir(folder):
             messagebox.showwarning("提示", "请先选一个存在的文件夹。")
             return
 
-        items = self._rn_gather(folder)
+        try:
+            items = self._rn_gather(folder)
+            self.rn_snapshot = self._rn_snapshot(items)
+        except OSError as exc:
+            messagebox.showerror("无法读取改名目录", str(exc))
+            return
         if not items:
             messagebox.showinfo("没有文件", "这个文件夹里没有符合条件的文件。")
             return
@@ -2106,10 +2157,6 @@ class App(tk.Tk):
         if err:
             messagebox.showerror("参数不对", err)
             return
-
-        self.tree_rn.delete(*self.tree_rn.get_children())
-        self.rn_plan.clear()
-        self.rn_checked.clear()
 
         # 冲突检查：同一个目录里两个文件算出同一个新名字，或者算出的名字
         # 撞上目录里已有的、这批不打算改的文件。任一情况都不能放行。
@@ -2165,7 +2212,9 @@ class App(tk.Tk):
         self.lbl_rn_stat.config(text=" · ".join(parts),
                                 fg=C["err"] if n_bad else
                                 (C["text2"] if n_change else C["text3"]))
-        self.btn_rn_go.config(state="normal" if n_change else "disabled")
+        self.rn_key = tuple(v.get() for v in self.rn_vars)
+        available = not self.rn_recovery and not (self.worker and self.worker.is_alive())
+        self.btn_rn_go.config(state="normal" if n_change and available else "disabled")
         self.btn_rn_go.set_kind("primary" if n_change else "normal")
         self.btn_rn_prev.set_kind("normal" if n_change else "primary")
         if not keep_msg:
@@ -2191,185 +2240,132 @@ class App(tk.Tk):
             vals[0] = "☑" if on else "☐"
             self.tree_rn.item(pl["item"], values=vals)
 
+    def _rn_steps(self, todo):
+        # 只看最终勾选的源文件。取消一行后，目标名可能重新被占用。
+        moving = {Path(p["parent"]) / p["old"] for p in todo}
+        groups = {}
+        for p in todo:
+            parent = Path(p["parent"])
+            src, dst = parent / p["old"], parent / p["new"]
+            if dst not in moving and os.path.lexists(dst):
+                raise FileExistsError(f"目标已被占用，请检查勾选范围或重新预览。\n{dst}")
+            groups.setdefault(parent, []).append((src, dst, self.rn_snapshot[src]))
+
+        steps = []
+        self._rn_seq = getattr(self, "_rn_seq", 0) + 1
+        # 每个目录内完成两阶段改名后再改父目录，逆序执行即可还原嵌套路径。
+        for parent in sorted(groups, key=lambda path: len(path.parts), reverse=True):
+            batch = groups[parent]
+            if not any(dst in moving for _, dst, _ in batch):
+                steps.extend(batch)
+                continue
+            final = []
+            for i, (src, dst, stamp) in enumerate(batch):
+                tmp = parent / f".vnren-{os.getpid()}-{self._rn_seq}-{i}.tmp"
+                if os.path.lexists(tmp):
+                    raise FileExistsError(f"临时名称已被占用：{tmp}")
+                steps.append((src, tmp, stamp))
+                final.append((tmp, dst, stamp))
+            steps.extend(final)
+        return steps
+
+    @classmethod
+    def _rn_move(cls, src, dst, stamp):
+        if cls._rn_stamp(src) != stamp:
+            raise OSError(f"文件已发生变化：{src}")
+        if os.path.lexists(dst):
+            raise FileExistsError(f"名称已被占用：{dst}")
+        os.rename(src, dst)
+
+    def _rn_execute(self, steps, undo=False):
+        # 正向提交、撤回都记录每一次成功移动。出错时先撤销已提交的目标名，
+        # 再恢复临时名，避免 01→02→03 这类链条的回滚互相占位。
+        inverse = []
+        try:
+            for src, dst, stamp in steps:
+                self._rn_move(src, dst, stamp)
+                inverse.append((dst, src, stamp))
+        except OSError as exc:
+            self.rn_recovery = inverse
+            if self._rn_recover():
+                status = "撤回失败，可重试" if undo else "改好 0 个 / 失败，已回滚"
+                self.lbl_rn_msg.config(text=status, fg=C["err"])
+                messagebox.showerror(status, f"{exc}\n本次没有任何文件被改动。")
+            return None
+        return list(reversed(inverse))
+
+    def _rn_recover(self):
+        while self.rn_recovery:
+            src, dst, stamp = self.rn_recovery[-1]
+            try:
+                self._rn_move(src, dst, stamp)
+            except OSError as exc:
+                self._rn_invalidate()
+                self.btn_rn_undo.config(state="normal", text="继续恢复")
+                self.lbl_rn_msg.config(text="恢复中断，请解除占用后重试", fg=C["err"])
+                messagebox.showerror("恢复中断", f"{exc}\n待恢复：{src}\n原位置：{dst}\n"
+                                     "解除占用后，点击「继续恢复」。")
+                return False
+            self.rn_recovery.pop()
+        self.btn_rn_undo.config(text="撤回上一次", state="normal" if self.rn_history else "disabled")
+        return True
+
     def _rn_apply(self):
+        if self.rn_recovery or (self.worker and self.worker.is_alive()):
+            messagebox.showwarning("暂时无法改名", "请先完成正在进行的任务或恢复操作。")
+            return
         todo = [p for p in self.rn_plan if self.rn_checked.get(p["item"])]
         if not todo:
-            messagebox.showinfo("没有勾选", "一个都没勾，没什么可改的。")
+            messagebox.showinfo("没有勾选", "请先预览并勾选要改名的内容。")
             return
-        if not messagebox.askokcancel(
-                "确认改名", f"要改 {len(todo)} 个名字，确定吗？\n改完可以点「撤回上一次」还原。"):
+        folder = self.var_rn_dir.get().strip()
+        if not messagebox.askokcancel("确认改名", f"将修改以下目录中的 {len(todo)} 个名字：\n{folder}\n"
+                                     "执行后可以点「撤回上一次」还原。"):
             return
-
-        # 目标名和源名有交集时（整体挪编号就是这种），直接改会互相覆盖，
-        # 必须先全部改成临时名，再改到目标名。
-        srcs = {(p["parent"].lower(), p["old"].lower()) for p in todo}
-        need_two_phase = any((p["parent"].lower(), p["new"].lower()) in srcs
-                             for p in todo if p["new"].lower() != p["old"].lower())
-
-        self.rn_history.clear()
-        ok = fail = 0
-        staged = []
-        # 先改里层再改外层：外层目录一旦先改名，里层文件记录的路径立刻失效。
-        # os.walk(topdown=False) 本来给了这个顺序，但「重新编号」会按序号整体
-        # 重排，把它打乱，所以真正动手之前再保证一次。
-        todo = sorted(todo, key=lambda p: -len(Path(p["parent"]).parts))
-        self._rn_seq = getattr(self, "_rn_seq", 0) + 1
         try:
-            if need_two_phase:
-                broken = []
-                for i, pl in enumerate(todo):
-                    src = os.path.join(pl["parent"], pl["old"])
-                    tmp = os.path.join(
-                        pl["parent"],
-                        f".vnren-{os.getpid()}-{self._rn_seq}-{i}.tmp")
-                    # 以前这里是裸调用：一个文件被播放器占着，整批就中断在半路，
-                    # 前面改成临时名的全停在 .tmp 上，而 rn_history 还是空的
-                    # —— 撤回按钮是灰的，用户手里只剩一堆认不出是第几集的文件。
-                    # 临时名里带批次号，重试也不会撞上自己上一轮的残骸。
-                    try:
-                        os.rename(src, tmp)
-                    except OSError:
-                        broken.append(pl["old"])
-                        continue
-                    staged.append((tmp, pl))
-                if broken:
-                    # 走两阶段说明这批的新旧名互相交叉（整体挪编号就是这样），
-                    # 它是一条链。中间断一环还硬往下改，会把某些文件挤得既回不去
-                    # 原名、也占不到目标名，最后就停在临时名上 —— 实测过。
-                    # 所以只要有一个改不动，整批原样退回去，一个都不改。
-                    for tmp, pl in staged:
-                        try:
-                            os.rename(tmp, os.path.join(pl["parent"], pl["old"]))
-                        except OSError:
-                            pass
-                    staged = []
-                    fail = len(broken)
-                    messagebox.showerror(
-                        "改名没有执行",
-                        "这批改名的新旧名互相交叉，必须整批一起改。\n\n"
-                        "有 %d 个改不动（多半是被播放器或资源管理器占着）：\n%s\n\n"
-                        "已经全部退回原样，没有任何文件被改动。\n"
-                        "把占用它们的程序关掉再试一次。"
-                        % (len(broken),
-                           "、".join(broken[:5]) + ("…" if len(broken) > 5 else "")))
-                for tmp, pl in staged:
-                    dst = os.path.join(pl["parent"], pl["new"])
-                    try:
-                        os.rename(tmp, dst)
-                        self.rn_history.append(
-                            (pl["parent"], pl["old"], pl["new"], pl["is_dir"]))
-                        ok += 1
-                    except OSError:
-                        try:
-                            os.rename(tmp, os.path.join(pl["parent"], pl["old"]))
-                        except OSError:
-                            pass
-                        fail += 1
-            else:
-                for pl in todo:
-                    src = os.path.join(pl["parent"], pl["old"])
-                    dst = os.path.join(pl["parent"], pl["new"])
-                    try:
-                        os.rename(src, dst)
-                        self.rn_history.append(
-                            (pl["parent"], pl["old"], pl["new"], pl["is_dir"]))
-                        ok += 1
-                    except OSError:
-                        fail += 1
-        except OSError as e:
-            # 走到这里是没预料到的异常。先把还停在临时名上的复原回原名，
-            # 再报错 —— 绝不能留下一批 .tmp 就完事。
-            back = 0
-            for tmp, pl in staged:
-                try:
-                    if os.path.exists(tmp):
-                        os.rename(tmp, os.path.join(pl["parent"], pl["old"]))
-                        back += 1
-                except OSError:
-                    pass
-            messagebox.showerror(
-                "改名中断",
-                f"出错了：{e}\n" +
-                (f"停在临时名上的 {back} 个文件已经还原回原名。"
-                 if back else "没有文件停在临时名上。"))
+            if (self.rn_key != tuple(v.get() for v in self.rn_vars)
+                    or self._rn_snapshot(self._rn_gather(folder)) != self.rn_snapshot):
+                raise OSError("改名设置或目录内容已变化。")
+            steps = self._rn_steps(todo)
+        except OSError as exc:
+            self._rn_invalidate()
+            messagebox.showwarning("请重新预览", str(exc))
+            return
 
-        parts = [f"改好 {ok} 个"]
-        if fail:
-            parts.append(f"失败 {fail} 个")
-        if need_two_phase:
-            parts.append("（用了两阶段改名，避免互相覆盖）")
-        self.lbl_rn_msg.config(text=" / ".join(parts),
-                               fg=C["ok"] if not fail else C["err"])
-        self.btn_rn_undo.config(state="normal" if self.rn_history else "disabled")
-        self.btn_rn_go.config(state="disabled")
+        history = self._rn_execute(steps)
+        if history is None:
+            return
+        self.rn_history = history
+        self.rn_history_count = len(todo)
+        detail = "（两阶段改名）" if len(steps) > len(todo) else ""
+        self.lbl_rn_msg.config(text=f"改好 {len(todo)} 个{detail}", fg=C["ok"])
+        self.btn_rn_undo.config(state="normal")
         self._rn_preview(keep_msg=True)
 
     def _rn_undo(self):
-        if not self.rn_history:
+        if self.worker and self.worker.is_alive():
+            messagebox.showwarning("暂时无法撤回", "请先完成正在进行的任务。")
             return
-        hist = list(self.rn_history)
-        n = 0
-        # 目录先还原，而且从最外层开始。以前所有条目一律走两阶段，结果目录
-        # 被改名之后，里面文件记录的路径全部失效、被 os.path.exists 判成
-        # 「不存在」直接跳过 —— 目录里的文件永远还原不回来。外层目录名一旦
-        # 还原，里层文件记录的路径就重新有效了。
-        dirs = [h for h in hist if len(h) > 3 and h[3]]
-        files = [h for h in hist if not (len(h) > 3 and h[3])]
-        for h in sorted(dirs, key=lambda x: len(Path(x[0]).parts)):
-            parent, old, new = h[0], h[1], h[2]
-            try:
-                src = os.path.join(parent, new)
-                if os.path.exists(src):
-                    os.rename(src, os.path.join(parent, old))
-                    n += 1
-            except OSError:
-                pass
-        # 文件之间可能互相撞名（01->02、02->03 这种），仍然走两阶段
-        staged = []
-        self._rn_seq = getattr(self, "_rn_seq", 0) + 1
-        try:
-            for i, h in enumerate(reversed(files)):
-                parent, old, new = h[0], h[1], h[2]
-                src = os.path.join(parent, new)
-                if not os.path.exists(src):
-                    continue
-                tmp = os.path.join(
-                    parent, f".vnundo-{os.getpid()}-{self._rn_seq}-{i}.tmp")
-                try:
-                    os.rename(src, tmp)
-                except OSError:
-                    continue
-                staged.append((tmp, parent, old))
-            for tmp, parent, old in staged:
-                try:
-                    os.rename(tmp, os.path.join(parent, old))
-                    n += 1
-                except OSError:
-                    pass
-        except OSError as e:
-            for tmp, parent, old in staged:
-                try:
-                    if os.path.exists(tmp):
-                        os.rename(tmp, os.path.join(parent, old))
-                except OSError:
-                    pass
-            messagebox.showerror("撤回中断", f"出错了：{e}")
+        if self.rn_recovery:
+            if self._rn_recover():
+                self.lbl_rn_msg.config(text="已恢复到操作前", fg=C["ok"])
+            return
+        if not self.rn_history or self._rn_execute(self.rn_history, undo=True) is None:
+            return
         self.rn_history.clear()
         self.btn_rn_undo.config(state="disabled")
-        self.lbl_rn_msg.config(text=f"已还原 {n} 个", fg=C["text2"])
+        self.lbl_rn_msg.config(text=f"已还原 {self.rn_history_count} 个", fg=C["text2"])
         self._rn_preview(keep_msg=True)
 
     # ================================================================
     #  分卷打包
     # ================================================================
-    EP_RE = re.compile(r"[Ee][Pp][_\s-]?(\d+)")
-
     def _build_page_pack(self, page):
         head = tk.Frame(page, bg=C["bg"])
         head.pack(fill="x", padx=SP["page"], pady=(SP["page"], SP["gap"]))
         tk.Label(head, text="分卷打包", bg=C["bg"], fg=C["text"],
                  font=ui_font(F["h1"], "bold")).pack(side="left")
-        tk.Label(head, text="按 EP 编号排序，超过设定大小自动切下一卷", bg=C["bg"],
+        tk.Label(head, text="按 EP、Episode 或第几集排序，按大小分卷", bg=C["bg"],
                  fg=C["text3"], font=ui_font(F["small"])).pack(
             side="left", padx=(10, 0), pady=(5, 0))
 
@@ -2429,6 +2425,7 @@ class App(tk.Tk):
         self.tree_pk.pack(side="left", fill="both", expand=True)
         vs.pack(side="left", fill="y")
         self.tree_pk.tag_configure("head", foreground=C["accent"])
+        self.tree_pk.tag_configure("notice", foreground=C["warn"])
 
         r = tk.Frame(f2, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["card"]))
         self.btn_pk_go = FlatButton(r, "开始打包", kind="normal", command=self._pk_start)
@@ -2480,31 +2477,81 @@ class App(tk.Tk):
         if d:
             self.var_pk_dir.set(os.path.normpath(d))
 
-    def _pk_scan_folder(self, folder, limit, skip_ep):
-        """把一个文件夹里带 EP 号的文件按大小切成若干卷。"""
-        got = []
-        for name in os.listdir(folder):
-            fp = os.path.join(folder, name)
-            if not os.path.isfile(fp) or name.lower().endswith(".zip"):
+    @staticmethod
+    def _pk_snapshot(folder, mode):
+        folders = [Path(folder)]
+        if mode == "batch":
+            folders = sorted(path for path in Path(folder).iterdir() if path.is_dir())
+        snapshot = {}
+        for root in folders:
+            files = {}
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if entry.name.lower().endswith(".zip") or not entry.is_file():
+                        continue
+                    stat = entry.stat()
+                    files[entry.name] = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            snapshot[str(root)] = files
+        return snapshot
+
+    @staticmethod
+    def _pk_zip_bytes(item, limit, store):
+        name, _, _, size = item
+        # ZIP 局部文件头和中央目录均含文件名；压缩模式为 deflate 最坏膨胀量留空间。
+        overhead = 30 + 46 + 2 * len(name.encode("utf-8"))
+        if not store:
+            overhead += (size >> 12) + (size >> 14) + (size >> 25) + 13
+        if size * 1.05 > zipfile.ZIP64_LIMIT or limit > zipfile.ZIP64_LIMIT:
+            overhead += 48
+        return size + overhead
+
+    def _pk_scan_folder(self, folder, files, limit, skip_ep):
+        got, notices = [], []
+        numbers = set()
+        for name, stamp in sorted(files.items()):
+            try:
+                ep = explicit_episode_number(Path(name).stem)
+            except ConcatError:
+                notices.append((name, "集号冲突，未计入"))
                 continue
-            m = self.EP_RE.search(name)
-            if not m:
+            if ep is None:
+                notices.append((name, "无集号，未计入"))
                 continue
-            ep = int(m.group(1))
-            if skip_ep is not None and ep == skip_ep:
+            if ep == skip_ep:
+                notices.append((name, f"已跳过 EP{ep}"))
                 continue
-            got.append((name, fp, ep, os.path.getsize(fp)))
-        if not got:
-            return []
-        got.sort(key=lambda x: (x[2], x[0]))
-        vols, cur, cur_sz = [], [], 0
+            if ep in numbers:
+                notices.append((name, f"同号 EP{ep}，已计入"))
+            numbers.add(ep)
+            got.append((name, os.path.join(folder, name), ep, stamp[3]))
+        got.sort(key=lambda item: item[2])
+
+        # 大跨度跳号只列范围，不按集数创建数组。用户主动跳过的集号单列。
+        ordered = sorted(numbers)
+        for left, right in zip(ordered, ordered[1:]):
+            bounds = [left, right]
+            if skip_ep is not None and left < skip_ep < right:
+                bounds.insert(1, skip_ep)
+            for lo, hi in zip(bounds, bounds[1:]):
+                if hi > lo + 1:
+                    missing = str(lo + 1) if hi == lo + 2 else f"{lo + 1}～{hi - 1}"
+                    notices.append((f"请核对缺集：EP{missing}", "集号不连续"))
+
+        store = self.var_pk_store.get()
+        trailer = 22 + (76 if limit > zipfile.ZIP64_LIMIT or len(got) > 65535 else 0)
+        vols, cur, bound = [], [], trailer
         for item in got:
-            if cur and cur_sz + item[3] > limit:
-                vols.append(cur); cur, cur_sz = [], 0
-            cur.append(item); cur_sz += item[3]
+            cost = self._pk_zip_bytes(item, limit, store)
+            if cur and bound + cost > limit:
+                vols.append(cur)
+                cur, bound = [], trailer
+            if trailer + cost > limit:
+                notices.append((item[0], "单集可能超限"))
+            cur.append(item)
+            bound += cost
         if cur:
             vols.append(cur)
-        return vols
+        return vols, notices
 
     def _pk_invalidate(self, why=""):
         """作废上一次的分卷计划。
@@ -2545,127 +2592,140 @@ class App(tk.Tk):
             messagebox.showerror("跳过 EP 不对", "填一个整数，或者留空表示不跳过。")
             return
 
-        folders = [folder]
-        if self.var_pk_mode.get() == "batch":
-            folders = sorted(str(p) for p in Path(folder).iterdir() if p.is_dir())
-            if not folders:
-                messagebox.showwarning("提示", "这个文件夹下面没有子文件夹。")
-                return
+        try:
+            self.pk_snapshot = self._pk_snapshot(folder, self.var_pk_mode.get())
+        except OSError as exc:
+            messagebox.showerror("无法读取打包目录", str(exc))
+            return
+        if not self.pk_snapshot:
+            messagebox.showwarning("提示", "这个文件夹下面没有子文件夹。")
+            return
 
-        self.tree_pk.delete(*self.tree_pk.get_children())
-        self.pk_plan.clear()
-        total_files = total_size = 0
-        for fd in folders:
-            vols = self._pk_scan_folder(fd, limit, skip_ep)
-            base = os.path.basename(fd.rstrip("\\/"))
-            if not vols:
-                self.tree_pk.insert("", "end", tags=("head",),
-                                    values=(f"{base}\\", "没有带 EP 编号的文件", "", ""))
-                continue
-            if len(folders) > 1:
+        total_files = total_size = warnings = 0
+        self.pk_limit = int(limit)
+        self.pk_store = self.var_pk_store.get()
+        self.pk_oversize = []
+        for fd, files in self.pk_snapshot.items():
+            vols, notices = self._pk_scan_folder(fd, files, self.pk_limit, skip_ep)
+            base = Path(fd).name
+            if len(self.pk_snapshot) > 1:
                 self.tree_pk.insert("", "end", tags=("head",),
                                     values=(f"{base}\\", f"{len(vols)} 卷", "", ""))
+            for name, reason in notices:
+                self.tree_pk.insert("", "end", tags=("notice",), values=(name, reason, "", ""))
+                if reason == "单集可能超限":
+                    self.pk_oversize.append(name)
+            warnings += len(notices)
+            counts = {}
             for vol in vols:
-                eps = [v[2] for v in vol]
+                first, last = vol[0][2], vol[-1][2]
                 sz = sum(v[3] for v in vol)
-                zname = f"{base}{min(eps):03d}-{max(eps):03d}.zip"
+                stem = f"{base}{first:03d}-{last:03d}"
+                counts[stem] = counts.get(stem, 0) + 1
+                suffix = f"_{counts[stem]}" if counts[stem] > 1 else ""
+                zname = f"{stem}{suffix}.zip"
                 self.tree_pk.insert("", "end", values=(
-                    ("    " if len(folders) > 1 else "") + zname,
-                    f"EP{min(eps):03d} ~ EP{max(eps):03d}", str(len(vol)),
+                    zname, f"EP{first:03d} ~ EP{last:03d}", str(len(vol)),
                     f"{sz / 1024 ** 3:.2f} GB"))
                 self.pk_plan.append({"folder": fd, "zip": os.path.join(fd, zname),
                                      "files": vol, "size": sz})
-                total_files += len(vol); total_size += sz
-        # 同一个 EP 号的多个文件被切到不同卷时，两卷算出来的 min~max 会一样，
-        # zip 同名 —— 后打的直接盖掉先打的，用户少拿一批文件还毫无提示。
-        seen_zip = {}
-        for pl in self.pk_plan:
-            key = pl["zip"].lower()
-            if key in seen_zip:
-                seen_zip[key] += 1
-                stem, ext = os.path.splitext(pl["zip"])
-                pl["zip"] = "%s_%d%s" % (stem, seen_zip[key], ext)
-                self.log(f"[重名] 有两卷算出同一个 zip 名，后一卷改存为 "
-                         f"{os.path.basename(pl['zip'])}")
-            else:
-                seen_zip[key] = 1
+                total_files += len(vol)
+                total_size += sz
         self.pk_key = self._pk_key()
         n = len(self.pk_plan)
-        self.lbl_pk_stat.config(
-            text=(f"{n} 卷 · {total_files} 个文件 · {total_size / 1024 ** 3:.2f} GB"
-                  if n else "没找到带 EP 编号的文件"),
-            fg=C["text2"] if n else C["warn"])
+        summary = f"{n} 卷 · {total_files} 个文件 · {total_size / 1024 ** 3:.2f} GB" if n else "无可打包的文件"
+        if warnings:
+            summary += f" · {warnings} 条提示"
+        self.lbl_pk_stat.config(text=summary, fg=C["warn"] if warnings or not n else C["text2"])
         self.btn_pk_go.config(state="normal" if n else "disabled")
         self.btn_pk_go.set_kind("primary" if n else "normal")
         self.btn_pk_prev.set_kind("normal" if n else "primary")
 
     def _pk_start(self):
-        if self.worker and self.worker.is_alive():
+        if (self.worker and self.worker.is_alive()) or not self.pk_plan:
             return
-        if not self.pk_plan:
-            return
-        if getattr(self, "pk_key", None) != self._pk_key():
+        store = self.var_pk_store.get()
+        if self.pk_key != self._pk_key() or (self.pk_store and not store):
             messagebox.showwarning("设置已变", "预览之后设置改过了，请先重新「预览分卷」。")
             self._pk_invalidate("设置改过了，请重新预览")
             return
+        folder, _, _, mode = self.pk_key
+        try:
+            if self._pk_snapshot(folder, mode) != self.pk_snapshot:
+                raise OSError("文件或目录发生变化，请重新预览分卷。")
+        except OSError as exc:
+            self._pk_invalidate("文件已变，请重新预览")
+            messagebox.showwarning("打包清单已变化", str(exc))
+            return
+        if self.pk_oversize and not messagebox.askokcancel(
+                "单集可能超限", "以下文件单独成卷也可能超过上限：\n"
+                + "\n".join(self.pk_oversize[:5]) + "\n仍要保留完整文件并继续打包吗？"):
+            return
         exist = [p["zip"] for p in self.pk_plan if os.path.exists(p["zip"])]
-        if exist:
-            if not messagebox.askokcancel(
-                    "有同名 zip 已存在",
-                    f"输出目录里已经有 {len(exist)} 个同名 zip：\n"
-                    + "\n".join(os.path.basename(z) for z in exist[:5])
-                    + ("\n..." if len(exist) > 5 else "")
-                    + "\n\n继续会覆盖它们，确定吗？"):
-                return
+        if exist and not messagebox.askokcancel(
+                "有同名 zip 已存在",
+                f"输出目录里已经有 {len(exist)} 个同名 zip：\n"
+                + "\n".join(os.path.basename(z) for z in exist[:5])
+                + ("\n..." if len(exist) > 5 else "")
+                + "\n\n继续会覆盖它们，确定吗？"):
+            return
         self.cancel_flag.clear()
         self._show_page("pack")
         self._set_busy(True)
         self.worker = threading.Thread(target=self._pk_thread,
-                                       args=(list(self.pk_plan),), daemon=True)
+                                       args=(list(self.pk_plan), self.pk_key, self.pk_snapshot,
+                                             self.pk_limit, store, set(exist)), daemon=True)
         self.worker.start()
 
-    def _pk_thread(self, plan):
+    def _pk_thread(self, plan, key, snapshot, limit, store, overwrite):
         self.msgq.put(("busy", True))
-        comp = zipfile.ZIP_STORED if self.var_pk_store.get() else zipfile.ZIP_DEFLATED
+        folder, _, _, mode = key
+        comp = zipfile.ZIP_STORED if store else zipfile.ZIP_DEFLATED
         total = sum(len(p["files"]) for p in plan)
         done = ok = fail = 0
         try:
-            self.log("")
             self.log(f"===== 分卷打包：{len(plan)} 卷，共 {total} 个文件 =====")
             self.msgq.put(("pk_progress", (0, total)))
-            for pl in plan:
+            # 各目标目录本地暂存，整批复核后再发布。原片变化、取消或报错时仅清理本次暂存。
+            with ExitStack() as stack:
+                staging = {}
+                pending = []
+                for pl in plan:
+                    if self.cancel_flag.is_set():
+                        return
+                    dest = Path(pl["zip"])
+                    if dest.parent not in staging:
+                        staging[dest.parent] = Path(stack.enter_context(
+                            tempfile.TemporaryDirectory(prefix=".vn-pack-", dir=dest.parent)))
+                    tmp = staging[dest.parent] / f"{len(pending)}.zip"
+                    self.log(f"[打包] {dest.name}  {len(pl['files'])} 个文件")
+                    with zipfile.ZipFile(tmp, "w", comp, compresslevel=None if store else 1) as zf:
+                        for fname, fpath, _ep, _sz in pl["files"]:
+                            if self.cancel_flag.is_set():
+                                return
+                            zf.write(fpath, arcname=fname)
+                            done += 1
+                            self.msgq.put(("pk_progress", (done, total)))
+                    if tmp.stat().st_size > limit:
+                        if len(pl["files"]) > 1:
+                            raise OSError(f"{dest.name} 超过单卷上限，请重新预览。")
+                        self.log(f"[注意] {dest.name} 单集超限，已按确认保留完整文件。")
+                    pending.append((tmp, dest))
                 if self.cancel_flag.is_set():
-                    self.log("[中止] 已停止，剩余卷未打包。")
-                    break
-                name = os.path.basename(pl["zip"])
-                self.log(f"[打包] {name}  {len(pl['files'])} 个文件 "
-                         f"{pl['size'] / 1024 ** 3:.2f} GB")
-                try:
-                    def produce(tmp, _pl=pl, _comp=comp):
-                        nonlocal done
-                        with zipfile.ZipFile(tmp, "w", _comp,
-                                             compresslevel=1 if _comp == zipfile.ZIP_DEFLATED
-                                             else None) as zf:
-                            for fname, fpath, _ep, _sz in _pl["files"]:
-                                if self.cancel_flag.is_set():
-                                    return False
-                                zf.write(fpath, arcname=fname)
-                                done += 1
-                                self.msgq.put(("pk_progress", (done, total)))
-                        return True
-                    good, err = atomic_write(Path(pl["zip"]), produce)
-                    if good:
-                        sz = os.path.getsize(pl["zip"]) / 1024 ** 3
-                        self.log(f"      OK  {sz:.2f} GB")
-                        ok += 1
-                    elif not self.cancel_flag.is_set():
-                        fail += 1
-                        self.log(f"      失败{'：' + err if err else ''}")
-                except Exception as e:
-                    if not self.cancel_flag.is_set():
-                        fail += 1
-                        self.log(f"      失败：{type(e).__name__}: {e}")
+                    return
+                if self._pk_snapshot(folder, mode) != snapshot:
+                    raise OSError("打包期间素材已变化，请重新预览。")
+                for tmp, dest in pending:
+                    if self.cancel_flag.is_set():
+                        return
+                    if str(dest) in overwrite:
+                        os.replace(tmp, dest)
+                    else:
+                        os.rename(tmp, dest)
+                    ok += 1
+                    self.log(f"      OK  {dest.name}  {dest.stat().st_size / 1024 ** 3:.2f} GB")
         except Exception as e:
+            fail = len(plan) - ok
             self.log(f"[错误] 打包失败：{type(e).__name__}: {e}")
         finally:
             tail = "已中止" if self.cancel_flag.is_set() else "完成"
@@ -3615,13 +3675,6 @@ class App(tk.Tk):
         dmg = decode_damage(err)
         return ("开头解码报错：%s" % dmg) if dmg else ""
 
-    def _cv_drop(self, dest):
-        try:
-            if dest.exists():
-                dest.unlink()
-        except OSError:
-            pass
-
     def _cv_add_lossless(self, pl, dest, cfg, sp, frames):
         """只编封面那几帧，原片一个比特都不动，用 concat 直接拼上去。
 
@@ -3644,29 +3697,29 @@ class App(tk.Tk):
                 return str(Path(p).resolve()).replace("'", "'\\''")
 
             lst.write_text("file '%s'\nfile '%s'\n" % (q(clip), q(v)), encoding="utf-8")
+            reason = "拼接失败"
 
             def produce(tmp):
+                nonlocal reason
                 rc2, e2 = self._run_killable(
                     [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                      "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy",
                      "-movflags", "+faststart", "-f", "mp4", str(tmp)], watch=tmp)
-                return rc2 == 0 and not decode_damage(e2)
+                if rc2 != 0 or decode_damage(e2):
+                    return False
+                # 先验临时文件。中止或校验失败时，已有成品仍在原来的位置。
+                st2, _, out_pkts = self._video_stats(tmp)
+                if st2 != "ok" or out_pkts is None:
+                    reason = "产出读不出"
+                    return False
+                if out_pkts != src_pkts + frames:
+                    reason = "帧数 %d，应为 %d" % (out_pkts, src_pkts + frames)
+                    return False
+                reason = self._cv_head_ok(tmp)
+                return not reason and not self.cancel_flag.is_set()
 
             good, rn_err = atomic_write(dest, produce)
-            if not good:
-                return False, rn_err or "拼接失败"
-            st2, _, out_pkts = self._video_stats(dest)
-            if st2 != "ok" or out_pkts is None:
-                self._cv_drop(dest)
-                return False, "产出读不出"
-            if out_pkts != src_pkts + frames:
-                self._cv_drop(dest)
-                return False, "帧数 %d，应为 %d" % (out_pkts, src_pkts + frames)
-            bad = self._cv_head_ok(dest)
-            if bad:
-                self._cv_drop(dest)
-                return False, bad
-            return True, ""
+            return good, "" if good else (rn_err or reason)
         finally:
             for p in (clip, lst):
                 try:
@@ -3675,33 +3728,34 @@ class App(tk.Tk):
                 except OSError:
                     pass
 
-    def _cv_del_lossless(self, v, dest, sp, frames):
-        """去封面：第 frames+1 帧正好是关键帧时才能直接切，否则只能重编码。
-
-        实测 -ss 落在非关键帧上时 ffmpeg 会悄悄退回上一个关键帧，一帧没少还不
-        报错（要 68 帧给了 72 帧），所以切之前查关键帧、切完再数帧数。
-        """
+    def _cv_cut_point(self, video, vindex, frames):
+        """取第一帧保留画面的显示时间。FFmpeg 默认以容器起点为零。"""
+        # 解码少量额外的包以消化 B 帧重排，按显示帧取号，避免用平均帧率推算。
         rc, out = self._run_killable(
-            [self.ffprobe, "-v", "error", "-select_streams", "v:0",
-             "-read_intervals", "%%+#%d" % (frames + 12),
-             "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", str(v)],
+            [self.ffprobe, "-v", "error", "-select_streams", str(vindex),
+             "-read_intervals", f"%+#{frames + 18}",
+             "-show_entries", "frame=key_frame,best_effort_timestamp_time:format=start_time",
+             "-of", "csv=p=0", str(video)],
             capture=True)
-        if rc != 0:
-            return False, "读不出帧信息"
-        pk = []
-        for line in out.decode("utf-8", "replace").splitlines():
-            parts = line.strip().split(",")
-            if len(parts) >= 2:
-                try:
-                    pk.append((float(parts[0]), parts[1]))
-                except ValueError:
-                    pass
-        # 包是按解码顺序给的，有 B 帧时 pts 是乱的，必须按显示顺序排
-        pk.sort(key=lambda x: x[0])
-        if len(pk) <= frames:
-            return False, "开头帧数不够"
-        cut_t, cut_fl = pk[frames]
-        if "K" not in cut_fl:
+        rows = [row for row in out.splitlines() if row.strip()]
+        if rc != 0 or len(out) >= 65536 or len(rows) < frames + 2:
+            return None
+        try:
+            key, pts, *_ = rows[frames].split(b",")
+            start = float(rows[-1]) if rows[-1] != b"N/A" else 0.0
+            cut = float(pts) - start
+        except ValueError:
+            return None
+        if key not in (b"0", b"1") or not math.isfinite(cut) or cut < 0:
+            return None
+        return cut, key == b"1"
+
+    def _cv_del_lossless(self, v, dest, cut_point, frames):
+        """直接复制要求切点为关键帧，完成后复核包数。"""
+        if cut_point is None:
+            return False, "读不出开头帧时间"
+        cut_t, is_key = cut_point
+        if not is_key:
             return False, "第 %d 帧不是关键帧" % (frames + 1)
         st, _, src_pkts = self._video_stats(v)
         if st != "ok" or not src_pkts:
@@ -3743,10 +3797,11 @@ class App(tk.Tk):
         adding = cfg["cv_op"] == "add"
         dur = frames / fps
         what = ("加 %d 帧封面（%.2f 秒）" % (frames, dur) if adding
-                else "去掉开头 %d 帧（%.2f 秒）" % (frames, dur))
+                else "去掉开头 %d 帧" % frames)
         self.log("[%d/%d] %s  %dx%d @%.4gfps  %s" % (idx, total, v.name, w, h, fps, what))
 
         sp = self._cv_srcparams(v, metadata)
+        cut_point = None
         if cfg.get("cv_quality", "lossless") == "lossless":
             why = self._cv_why_not_lossless(sp, info)
             if why:
@@ -3757,7 +3812,8 @@ class App(tk.Tk):
                     ok, why2 = self._cv_add_lossless(pl, dest, cfg, sp, frames)
                 else:
                     self.log("      正在检查去封面的切点，关键帧可以直接复制视频")
-                    ok, why2 = self._cv_del_lossless(v, dest, sp, frames)
+                    cut_point = self._cv_cut_point(v, info["vindex"], frames)
+                    ok, why2 = self._cv_del_lossless(v, dest, cut_point, frames)
                 if ok:
                     self.log("      OK  无损完成，原片未重编码  %.1f MB"
                              % (dest.stat().st_size / 1048576))
@@ -3765,9 +3821,9 @@ class App(tk.Tk):
                 if self.cancel_flag.is_set():
                     return False
                 self.log("      无损没通过校验（%s），改为整条重编码" % why2)
-        return self._cv_reencode(pl, dest, cfg, info, sp, frames, adding)
+        return self._cv_reencode(pl, dest, cfg, info, sp, frames, adding, cut_point)
 
-    def _cv_reencode(self, pl, dest, cfg, info, sp, frames, adding):
+    def _cv_reencode(self, pl, dest, cfg, info, sp, frames, adding, cut_point=None):
         """兜底路径：整条重编码。码率照着原片来，别把高码率的源压下去。"""
         v = pl["video"]
         w, h, fps = info["w"], info["h"], max(info["fps"], 1.0)
@@ -3806,8 +3862,8 @@ class App(tk.Tk):
                 "scale=%d:%d:force_original_aspect_ratio=increase:"
                 "force_divisible_by=2,crop=%d:%d" % (w, h, w, h))
             fc = ("[0:v]%s,setsar=1,format=yuv420p,fps=%s[cv];"
-                  "[1:v]scale=%d:%d,setsar=1,format=yuv420p,fps=%s[mv];"
-                  "[cv][mv]concat=n=2:v=1:a=0[outv]" % (fitv, fps, w, h, fps))
+                  "[1:%d]scale=%d:%d,setsar=1,format=yuv420p,fps=%s[mv];"
+                  "[cv][mv]concat=n=2:v=1:a=0[outv]" % (fitv, fps, info["vindex"], w, h, fps))
             in_args = ["-loop", "1", "-framerate", "%s" % fps, "-t", "%.4f" % dur,
                        "-i", str(pl["cover"]), "-i", str(v)]
             if has_audio:
@@ -3820,12 +3876,19 @@ class App(tk.Tk):
                 fc += ";anullsrc=channel_layout=stereo:sample_rate=48000[outa]"
                 maps = ["-map", "[outv]", "-map", "[outa]", "-shortest"]
         else:
-            fc = ("[0:v]trim=start_frame=%d,setpts=PTS-STARTPTS,"
-                  "setsar=1,format=yuv420p[outv]" % frames)
+            fc = (f"[0:{info['vindex']}]trim=start_frame={frames},setpts=PTS-STARTPTS,"
+                  "setsar=1,format=yuv420p[outv]")
             in_args = ["-i", str(v)]
             if has_audio:
-                fc += (";[0:a]atrim=start=%.4f,asetpts=PTS-STARTPTS,"
-                       "aformat=channel_layouts=stereo:sample_rates=48000[outa]" % dur)
+                if cut_point is None:
+                    cut_point = self._cv_cut_point(v, info["vindex"], frames)
+                if cut_point is None:
+                    self.log("      失败（无法确认第一帧保留画面的时间，请核对片长和帧数）")
+                    return False
+                cut = cut_point[0]
+                # 保留音轨相对于画面的延迟，给晚开始的音轨补上开头的静音。
+                fc += (f";[0:a:0]atrim=start={cut:.6f},asetpts=PTS-{cut:.6f}/TB,"
+                       "aresample=48000:first_pts=0,aformat=channel_layouts=stereo[outa]")
                 maps = ["-map", "[outv]", "-map", "[outa]"]
             else:
                 maps = ["-map", "[outv]"]
@@ -3855,7 +3918,7 @@ class App(tk.Tk):
             # 核对帧数真的变了，别让「跑完了」当成「做对了」。
             # 判据用源片的实际包数，不用 时长×帧率 去估 —— 估出来误差大到
             # 只能当软提示，而软提示等于坏片照样按成功交付。
-            sst, _, spkts = self._video_stats(v)
+            sst, _, spkts = self._video_stats(v, info["vindex"])
             st, _, opkts = self._video_stats(tmp)
             if st != "ok" or not opkts:
                 err_box["msg"] = "产出帧数无法校验"
@@ -4063,15 +4126,16 @@ class App(tk.Tk):
         d = choose_folder(self, title="选择输入文件夹", initialdir=self.var_indir.get())
         if d:
             self.var_indir.set(os.path.normpath(d))
-            self._update_outdir_hint()
-            self._invalidate_scan()
 
     def _pick_outdir(self):
         d = choose_folder(self, title="选择输出文件夹", initialdir=self.var_outdir.get(),
                           allow_create=True)
         if d:
             self.var_outdir.set(os.path.normpath(d))
-            self._update_outdir_hint()
+
+    def _directory_changed(self, *_):
+        self._update_outdir_hint()
+        self._invalidate_scan()
 
     @staticmethod
     def _auto_out_dir(in_s, out_s, mode):
@@ -4148,23 +4212,51 @@ class App(tk.Tk):
         self.msgq.put(("log", s))
 
     def _append_log(self, s):
-        tag = self._log_tag(s)
+        self._append_logs([s])
+
+    def _append_logs(self, lines):
+        # Tk 可以在一次 insert 中给每行保留自己的颜色，四个视图只各滚动一次。
+        parts = []
+        for line in lines:
+            parts.extend((line + "\n", self._log_tag(line) or ()))
         for view in self.log_views:
             view.configure(state="normal")
-            view.insert("end", s + "\n", tag or ())
+            view.insert("end", *parts)
             view.see("end")
             view.configure(state="disabled")
+
+    def _ui_messages(self):
+        logs = []
+        progress = {}
+        # 限制单次消费量，让绘制和中止按钮在长队列中也有机会响应。
+        for _ in range(128):
+            try:
+                kind, payload = self.msgq.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "log":
+                logs.append(payload)
+                continue
+            if kind in ("progress", "cv_progress", "pk_progress", "cg_progress"):
+                progress[kind] = payload
+                continue
+            if logs:
+                self._append_logs(logs)
+                logs.clear()
+            yield from progress.items()
+            progress.clear()
+            yield kind, payload
+        if logs:
+            self._append_logs(logs)
+        yield from progress.items()
 
     def _pump(self):
         """主线程里消费子线程发来的消息。"""
         # 整个循环体裹一层：这里但凡漏出一个异常，末尾的 after 就不会执行，
         # 消息泵永久停摆——界面看起来就是日志不动、进度条卡住、按钮一直灰着。
         try:
-            while True:
-                kind, payload = self.msgq.get_nowait()
-                if kind == "log":
-                    self._append_log(payload)
-                elif kind == "progress":
+            for kind, payload in self._ui_messages():
+                if kind == "progress":
                     done, total = payload
                     self.pbar.configure(maximum=max(total, 1), value=done)
                     self.lbl_prog.config(text=f"{done}/{total}")
@@ -4203,8 +4295,6 @@ class App(tk.Tk):
                         self.chk_nvenc.state(["disabled"])
                 elif kind == "busy":
                     self._set_busy(payload)
-        except queue.Empty:
-            pass
         except Exception as e:
             try:
                 self.txt.configure(state="normal")
@@ -4214,10 +4304,13 @@ class App(tk.Tk):
             except Exception:
                 pass
         finally:
-            self.after(100, self._pump)
+            self._pump_timer = self.after(100 if self.msgq.empty() else 1, self._pump)
 
     def _set_busy(self, busy):
         state = "disabled" if busy else "normal"
+        self.btn_rn_go.config(state="normal" if not busy and self.rn_plan and not self.rn_recovery else "disabled")
+        can_undo = self.rn_history or self.rn_recovery
+        self.btn_rn_undo.config(state="normal" if not busy and can_undo else "disabled")
         if hasattr(self, "btn_cg_cancel"):
             self.cg_busy = busy
             for widget in self.cg_inputs:
@@ -4248,7 +4341,7 @@ class App(tk.Tk):
     def _settings_key(self):
         """决定「这份扫描结果还算不算数」的几个输入。"""
         return (self.cfg["in_dir"], self.cfg["target_w"], self.cfg["target_h"],
-                self.cfg["tolerance"])
+                self.cfg["tolerance"], self._out_dir_from_cfg())
 
     def _invalidate_scan(self, _e=None):
         """改了目标规格或输入目录之后，旧清单立刻作废。
@@ -4263,7 +4356,7 @@ class App(tk.Tk):
             tol = float(self.var_tol.get())
         except ValueError:
             w = h = tol = None
-        now = (self.var_indir.get().strip(), w, h, tol)
+        now = (self.var_indir.get().strip(), w, h, tol, self._compute_out_dir())
         if self.scan_key is not None and now == self.scan_key:
             return
         self.jobs = []
@@ -4379,6 +4472,7 @@ class App(tk.Tk):
                     continue
                 candidates.append(p)
             files, excluded, seen = [], 0, set()
+            stamps = {}
             for p in sorted(candidates):
                 if self.cancel_flag.is_set():
                     raise DurationCancelled()
@@ -4391,8 +4485,9 @@ class App(tk.Tk):
                         pass
                 # junction / 符号链接会让同一个物理文件被走到两次，转两遍出两份
                 try:
-                    st = p.stat()
-                    ident = (st.st_dev, st.st_ino) if st.st_ino else str(p.resolve()).lower()
+                    stamp = _file_stamp(p)
+                    stamps[p] = stamp
+                    ident = stamp[:2] if stamp[1] else str(p.resolve()).lower()
                 except OSError:
                     ident = str(p).lower()
                 if ident in seen:
@@ -4448,6 +4543,7 @@ class App(tk.Tk):
                     self.log(f"  [跳过] 读不出视频流：{p.name}")
                 else:
                     j = Job(p, str(p.relative_to(root)), info)
+                    j.source_stamp = stamps.get(p)
                     if j.multi_video:
                         self.log(f"  [多视频流] {p.name} 有不止一条视频流，"
                                  f"已选用 {j.w}x{j.h} 那条作为主画面")
@@ -4748,16 +4844,16 @@ class App(tk.Tk):
             return
         if not self._collect_config_from_ui():
             return
-        if self.scan_key is not None and self.scan_key != self._settings_key():
-            messagebox.showwarning("设置已变", "目标规格或输入文件夹改过了，请先重新扫描。")
+        out_dir = self._resolve_out_dir()
+        if out_dir is None:
+            return
+        if self.scan_key is None or self.scan_key != self._settings_key():
+            messagebox.showwarning("请重新扫描", "请按当前输入、输出和目标规格重新扫描。")
             self._invalidate_scan()
             return
         targets = [j for j in self.jobs if j.status in statuses]
         if not targets and not allow_empty:
             messagebox.showinfo("没有可处理的文件", "这一类当前是 0 个。")
-            return
-        out_dir = self._resolve_out_dir()
-        if out_dir is None:
             return
         self.save_config(silent=True)
         self.cancel_flag.clear()
@@ -4766,7 +4862,9 @@ class App(tk.Tk):
         # 同一批会产出两种规格且界面零提示。
         snap = dict(self.cfg)
         self.worker = threading.Thread(
-            target=self._process_thread, args=(targets, out_dir, label, snap), daemon=True)
+            target=self._process_thread,
+            args=(targets, out_dir, label, snap, tuple(self.jobs), tuple(self.unreadable)),
+            daemon=True)
         self.worker.start()
 
     def _resolve_out_dir(self):
@@ -4774,11 +4872,6 @@ class App(tk.Tk):
         out_dir = self._out_dir_from_cfg()
         if out_dir is None:
             messagebox.showerror("输出目录", "请先选输入文件夹。")
-            return None
-        try:
-            out_dir.mkdir(parents=True, exist_ok=True)
-        except Exception as e:
-            messagebox.showerror("输出目录", f"建不了输出目录：{e}")
             return None
         try:
             o, i = out_dir.resolve(), in_dir.resolve()
@@ -4793,11 +4886,12 @@ class App(tk.Tk):
                     f"输出目录是输入目录的上级：\n{o}\n\n"
                     "产出会写进素材树里，下次扫描还会被当成新素材。请换一个。")
                 return None
-        except Exception:
-            pass
-        return out_dir
+        except (OSError, RuntimeError, ValueError) as exc:
+            messagebox.showerror("输出目录", f"无法核对输入和输出路径：{exc}")
+            return None
+        return o
 
-    def _plan_dests(self, out_dir):
+    def _plan_dests(self, out_dir, jobs):
         """给每个文件算好输出路径，撞名的自动错开。
 
         输出一律是 .mp4，所以同目录下的 clip.mp4 和 clip.mov 会算出同一个
@@ -4805,8 +4899,8 @@ class App(tk.Tk):
         （clip.mov -> clip_mov.mp4），并在日志里说明，绝不静默覆盖。
         """
         used, renamed = {}, []
-        natives = [j for j in self.jobs if Path(j.rel).suffix.lower() == ".mp4"]
-        others = [j for j in self.jobs if Path(j.rel).suffix.lower() != ".mp4"]
+        natives = [j for j in jobs if Path(j.rel).suffix.lower() == ".mp4"]
+        others = [j for j in jobs if Path(j.rel).suffix.lower() != ".mp4"]
         # 先让所有原生 .mp4 把自己的名字占住，再处理需要改名的。
         # 分两趟是因为改名结果（clip_mov.mp4）可能正好是另一个真实文件的名字，
         # 同一趟内按 stem 分组比较是发现不了的。
@@ -4834,32 +4928,72 @@ class App(tk.Tk):
         # 里面的文件要输出到 out\clip.mp4\xxx.mp4。一个路径既要当文件又要当目录，
         # 必然少一个成品。把当成目录用的那个名字让出来。
         dirs = set()
-        for j in self.jobs:
+        for j in jobs:
             for parent in j.dest.parents:
                 dirs.add(str(parent).lower())
-        for j in self.jobs:
+        for j in jobs:
             if str(j.dest).lower() not in dirs:
                 continue
             alt = j.dest.with_name(j.dest.stem + "_file.mp4")
             n = 2
-            while str(alt).lower() in dirs or str(alt).lower() in used:
+            while str(alt).lower() in dirs or str(alt.relative_to(out_dir)).lower() in used:
                 alt = j.dest.with_name(f"{j.dest.stem}_file{n}.mp4")
                 n += 1
             renamed.append((j.rel, alt.name))
-            used[str(alt).lower()] = j
+            used[str(alt.relative_to(out_dir)).lower()] = j
             j.dest = alt
 
         for src, dst in renamed:
             self.log(f"  [重名] {src} 的输出会和别人撞名，改存为 {dst}")
         return renamed
 
-    def _process_thread(self, targets, out_dir, label, cfg):
+    def _check_destinations(self, jobs, unreadable, out_dir, in_dir, targets):
+        # 输出在输入树内时，扫描会排除该目录。不能据此假设里面的同名文件是旧成品。
+        sources = {j.path.resolve() for j in jobs}
+        sources.update(path.resolve() for path in unreadable)
+        nested = out_dir.is_relative_to(in_dir.resolve())
+        replacing = set(targets)
+        destinations = set()
+        for job in jobs:
+            if self.cancel_flag.is_set():
+                return
+            if _file_stamp(job.path) != job.source_stamp:
+                raise ValueError(f"扫描后素材已变化，请重新扫描：{job.rel}")
+            dest = job.dest.resolve()
+            if dest in sources or not dest.is_relative_to(out_dir):
+                raise ValueError(f"输出路径与原片重合或指向其他目录，请更换输出位置：{dest}")
+            if dest in destinations:
+                raise ValueError(f"多份成品指向同一路径，请检查文件名：{dest}")
+            destinations.add(dest)
+            if nested and job in replacing and dest.exists():
+                raise ValueError(f"输入目录下已有同名视频，请改用空的输出文件夹：{dest}")
+
+    @staticmethod
+    def _check_job_input(job, out_dir, in_dir):
+        # 大批次可能耗时数小时，轮到本集时再次核对素材与实际写入位置。
+        if _file_stamp(job.path) != job.source_stamp:
+            raise ValueError(f"扫描后素材已变化，请重新扫描：{job.rel}")
+        resolved = job.dest.resolve()
+        if not resolved.is_relative_to(out_dir):
+            raise ValueError(f"输出目录已变化：{job.dest}")
+        if resolved.exists() and resolved.is_relative_to(in_dir):
+            raise ValueError(f"输入目录中已有同名文件：{job.dest}")
+
+    def _process_thread(self, targets, out_dir, label, cfg, jobs, unreadable):
         self.msgq.put(("busy", True))
-        ok = fail = skipped = copied = remuxed = recoded = 0
+        ok = fail = skipped = copied = remuxed = recoded = silent = 0
+        oks = [j for j in jobs if j.status == Job.STATUS_OK] if cfg["copy_ok"] else []
+        total = len(targets) + len(oks)
+        aborted = False
         try:
             self.log("")
             self.log(f"===== {label}：{len(targets)} 个文件 -> {out_dir.resolve()} =====")
-            self._plan_dests(out_dir)
+            self._plan_dests(out_dir, jobs)
+            in_dir = Path(cfg["in_dir"]).resolve()
+            self._check_destinations(jobs, unreadable, out_dir, in_dir, targets)
+            if self.cancel_flag.is_set():
+                return
+            out_dir.mkdir(parents=True, exist_ok=True)
             # 清掉以前异常退出留下的临时残骸。只认本工具自己的命名格式
             # （xxx.vn-<pid>-<n>.part），绝不碰别人的 .part —— 浏览器的断点续传
             # 文件就叫这个后缀，无差别删除等于删用户数据。
@@ -4883,8 +5017,6 @@ class App(tk.Tk):
                     pass
             if stale:
                 self.log(f"  [清理] 删掉 {stale} 个上次残留的临时文件")
-            oks = [j for j in self.jobs if j.status == Job.STATUS_OK] if cfg["copy_ok"] else []
-            total = len(targets) + len(oks)
             done = 0
             self.msgq.put(("progress", (0, total)))
 
@@ -4895,6 +5027,7 @@ class App(tk.Tk):
                 # 每个文件独立兜底：以前 mkdir 之类的异常落在循环外，
                 # 一个文件出错会让整批停摆，连汇总行都不打。
                 try:
+                    self._check_job_input(j, out_dir, in_dir)
                     j.dest.parent.mkdir(parents=True, exist_ok=True)
                     mode = "res" if j.status == Job.STATUS_RES else cfg["fit"]
                     if self._transcode(j, j.dest, mode, done, total, cfg):
@@ -4917,7 +5050,9 @@ class App(tk.Tk):
                         # 不能闷声跳过：输出目录里那份可能是上一轮的旧规格
                         skipped += 1
                         self.log(f"  [已存在] {j.dest.name} 已在输出目录，跳过未覆盖")
+                        self.msgq.put(("progress", (done, total)))
                         continue
+                    self._check_job_input(j, out_dir, in_dir)
                     j.dest.parent.mkdir(parents=True, exist_ok=True)
                     action, why = self._ok_action(j, cfg)
                     if action == "copy":
@@ -4926,11 +5061,23 @@ class App(tk.Tk):
                         elif not self.cancel_flag.is_set():
                             fail += 1
                             self.log(f"  [复制失败] {j.rel}")
+                    elif action == "silent":
+                        if self._remux_to_mp4(j.path, j.dest, j, add_silence=True):
+                            silent += 1
+                        elif not self.cancel_flag.is_set() and j.dest.exists():
+                            fail += 1
+                            self.log(f"  [失败] {j.dest.name} 在处理期间已被其他任务写入")
+                        elif not self.cancel_flag.is_set():
+                            self.log(f"  [提示] {j.rel} 直接补静音失败，改用重编码")
+                            if self._transcode(j, j.dest, "res", done, total, cfg):
+                                recoded += 1
+                            elif not self.cancel_flag.is_set():
+                                fail += 1
                     elif action == "remux":
                         # 编码本来就能装进 mp4：只换壳不重编码，画质无损
                         if self._remux_to_mp4(j.path, j.dest, j):
                             remuxed += 1
-                        else:
+                        elif not self.cancel_flag.is_set():
                             # 回退成原格式时目标名变成 clip.mkv —— 这个名字没经过
                             # _plan_dests 查重，输出目录里本来就有的 clip.mkv 会被
                             # os.replace 无声盖掉。所以这里必须再查一次。
@@ -4963,15 +5110,19 @@ class App(tk.Tk):
             if remuxed:
                 self.log(f"[换壳] 已合格但非 mp4 的 {remuxed} 个已无损转成 mp4（未重新编码）")
             if recoded:
-                self.log(f"[重编码] 编码不适合 mp4 的 {recoded} 个已重新编码")
-            if self.unreadable:
-                self.log(f"[注意] 有 {len(self.unreadable)} 个文件读不出视频流，"
+                self.log(f"[重编码] 尺寸合格的文件中有 {recoded} 个已按目标规格重新编码")
+            if silent:
+                self.log(f"[补静音] {silent} 个已复制原视频流并补入 AAC 静音轨")
+            if unreadable:
+                self.log(f"[注意] 有 {len(unreadable)} 个文件读不出视频流，"
                          f"没有出现在输出目录里")
         except Exception as e:
+            aborted = True
+            fail = total - ok - copied - remuxed - recoded - silent - skipped
             self.log(f"[错误] 处理失败：{type(e).__name__}: {e}")
         finally:
             # 汇总行放 finally：出了任何岔子也要让用户看到这批到底是什么结果
-            succeeded = ok + copied + remuxed + recoded
+            succeeded = ok + copied + remuxed + recoded + silent
             parts = [f"成功 {succeeded}", f"失败 {fail}"]
             if skipped:
                 parts.append(f"跳过 {skipped}")
@@ -4979,9 +5130,11 @@ class App(tk.Tk):
                 left = max(0, total - succeeded - fail - skipped)
                 parts.append(f"中止时还剩 {left} 个未处理")
                 self.log(f"===== {label} 已中止：{' / '.join(parts)} =====")
+            elif aborted:
+                self.log(f"===== {label} 未完成：{' / '.join(parts)} =====")
             else:
                 self.log(f"===== {label} 完成：{' / '.join(parts)} =====")
-            self.log(f"输出目录：{out_dir.resolve()}")
+            self.log(f"输出目录：{out_dir}")
             self.msgq.put(("busy", False))
 
     # mp4 里放着能被主流播放器/剪辑软件正常打开的编码。
@@ -5000,10 +5153,7 @@ class App(tk.Tk):
     def _ok_action(self, job, cfg):
         """分辨率合格的文件该怎么处理：原样复制 / 换壳 / 重编码。
 
-        「已合格」只说明分辨率对。要是还带着旋转标记、非方形像素、帧率和
-        「统一帧率」对不上、或者缺音轨而用户勾了补静音，那原样复制出来的
-        东西和同批转码过的并不是同一个规格 —— 拼接时就会出问题。
-        这些一律重编码，并把原因写进日志。
+        尺寸合格后还需检查编码、画面方向、帧率等。仅缺音轨时可以直接复制视频流。
         """
         if job.rotation % 360 != 0:
             return "recode", "带旋转标记，-c copy 没法把旋转烘进像素"
@@ -5017,17 +5167,21 @@ class App(tk.Tk):
                 want = float(fps_s)
                 if job.vfr:
                     return "recode", "是变帧率(VFR)，原样复制出来不会变成恒定帧率"
-                # 用相对容差：绝对 0.05 会把 29.97 当成 30 放过，
-                # 却把 59.94 判成和 60 不符，两边标准不一致
-                if abs(job.fps - want) / max(want, 1e-6) > 0.005:
+                # 允许 29.97 与 30000/1001 的舍入差，不把它当成 30 fps。
+                if not math.isclose(job.fps, want, rel_tol=0.00001):
                     return "recode", f"帧率 {job.fps:.4g} 和统一帧率 {fps_s} 对不上"
             except ValueError:
                 pass
-        if cfg["add_silent_audio"] and not job.has_audio:
-            return "recode", "没有音轨，而你勾了补静音轨"
+        required_codec = "hevc" if cfg["codec"] == "h265" else "h264"
+        if job.vcodec != required_codec:
+            return "recode", f"视频编码 {job.vcodec} 和目标 {cfg['codec']} 不一致"
         if not self._mp4_safe(job):
             codecs = "/".join([job.vcodec] + [c for c in job.acodecs if c])
             return "recode", f"{codecs} 装进 mp4 兼容性差"
+        if cfg["add_silent_audio"] and not job.has_audio:
+            return "silent", "只需补静音轨"
+        if job.multi_video:
+            return "remux", "只保留选定的主画面"
         if job.path.suffix.lower() == ".mp4":
             return "copy", ""
         return "remux", ""
@@ -5219,11 +5373,8 @@ class App(tk.Tk):
         if out_state == "bad":
             # 我们刚写出来的文件，ffprobe 却读不了 —— 那它就是坏的
             return False, "产出读不出来，不是个有效的视频文件"
-        if out_state == "unknown":
-            # 探测被中止或判了卡死，无从判断。不拦，但要说出来，
-            # 免得用户以为这个文件是查过的。
-            self.log("      注意：产出的完整性没能校验（探测未完成）")
-            return True, ""
+        if out_state == "unknown" or self.cancel_flag.is_set():
+            return False, "输出校验未完成"
 
         if src_state == "ok":
             # 视频流自己没有时长时，用「包数 ÷ 帧率」推，比拿容器总时长靠谱得多
@@ -5247,17 +5398,22 @@ class App(tk.Tk):
                                    f"中间可能丢帧")
         return True, ""
 
-    def _remux_to_mp4(self, src, dest, job=None):
-        """只换容器不动编码：画质完全无损，比重新编码快几十倍。"""
+    def _remux_to_mp4(self, src, dest, job=None, *, add_silence=False):
+        """复制选中的视频流，按需添加静音或带上原音轨。"""
         def produce(tmp):
             # 映射和扫描时选中的是同一条流。写死 0:V:0 的话，多视频流文件会
             # 按第二条流判定「合格」，却把第一条流原样搬进输出。
             vmap = f"0:{job.vindex}" if job is not None else "0:V:0"
-            rc, err = self._run_killable(
-                [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                 "-i", str(src), "-map", vmap, "-map", "0:a?",
-                 "-c", "copy", "-movflags", "+faststart", "-f", "mp4", str(tmp)],
-                watch=tmp)
+            args = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src)]
+            if add_silence:
+                args += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+                         "-map", vmap, "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-shortest"]
+            else:
+                args += ["-map", vmap, "-map", "0:a?", "-c", "copy"]
+            if job is not None and job.vcodec == "hevc":
+                args += ["-tag:v", "hvc1"]
+            args += ["-movflags", "+faststart", "-f", "mp4", str(tmp)]
+            rc, err = self._run_killable(args, watch=tmp)
             if rc != 0:
                 return False
             damage = decode_damage(err)
@@ -5419,7 +5575,21 @@ class App(tk.Tk):
 
     # ---------------- 关闭 ----------------
 
+    def destroy(self):
+        for timer in (self._pump_timer, self._welcome_timer):
+            if timer is not None:
+                self.after_cancel(timer)
+        super().destroy()
+
     def _on_close(self):
+        if self.rn_recovery:
+            self._show_page("rename")
+            if not messagebox.askyesno(
+                    "改名恢复未完成",
+                    "还有文件需要恢复原名。关闭会丢失本次恢复记录。\n"
+                    "选择「否」可返回并点击「继续恢复」。仍要关闭吗？",
+                    default="no", parent=self):
+                return
         if self.worker and self.worker.is_alive():
             if not messagebox.askokcancel("还在处理中", "任务还没跑完，确定要退出吗？"):
                 return
@@ -5431,14 +5601,7 @@ class App(tk.Tk):
                 self.worker.join(timeout=3)
             except Exception:
                 pass
-        # 校验没过就别写：以前会把弹窗提示的非法值忽略掉、把旧值写回去，
-        # 用户刚改的合法值反而无声丢失
-        if self._collect_config_from_ui():
-            try:
-                CONFIG_PATH.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2),
-                                       encoding="utf-8")
-            except Exception:
-                pass
+        self.save_config(silent=True)
         self.destroy()
 
 

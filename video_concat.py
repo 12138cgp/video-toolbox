@@ -109,16 +109,31 @@ def _chinese_number(value: str) -> int:
     return total + section + digit
 
 
-def _episode_number(path: Path) -> int | None:
-    name = unicodedata.normalize("NFKC", path.stem)
-    # Explicit episode markers take precedence over years, resolutions and
-    # season numbers. Conflicting explicit markers are not guessed away.
-    values = [int(v) for v in re.findall(r"(?i)(?<![a-z])(?:episode|ep|e)\s*[-_. ]*\s*(\d+)", name)]
-    values += [_chinese_number(v) for v in re.findall(r"第\s*([\d零〇一二三四五六七八九十百千万两]+)\s*[集话話]", name)]
+def explicit_episode_number(stem: str) -> int | None:
+    """Read marked numbers for both ZIP grouping and the episode timeline."""
+    name = unicodedata.normalize("NFKC", stem)
+    # English titles often run directly into EP. Restrict only the single E,
+    # which otherwise matches the last letter of a title like "Scene04".
+    marked = re.findall(r"(?i)(?:episode|ep|(?<![a-z])e)[\s._-]*(\d+)", name)
+    chinese = re.findall(r"第\s*([\d零〇一二三四五六七八九十百千万两]+)\s*[集话話]", name)
+    try:
+        values = [int(value) for value in marked] + [_chinese_number(value) for value in chinese]
+    except ValueError as exc:
+        raise ConcatError(f"文件名包含无法识别的集号：{stem}") from exc
     if values:
         if len(set(values)) != 1:
-            raise ConcatError(f"文件名包含冲突的集号：{path.name}")
+            raise ConcatError(f"文件名包含冲突的集号：{stem}")
         return values[0]
+    return None
+
+
+def _episode_number(path: Path) -> int | None:
+    number = explicit_episode_number(path.stem)
+    if number is not None:
+        return number
+    name = unicodedata.normalize("NFKC", path.stem)
+    name = re.sub(r"(?i)\d+\s*[x×]\s*\d+|\d{3,4}p\d{0,3}(?![a-z0-9])|"
+                  r"(?<!\d)[248]k(?![a-z0-9])|(?<![a-z])v\d+(?![a-z0-9])", " ", name)
     numbers = re.findall(r"\d+", name)
     return int(numbers[-1]) if numbers else None
 
@@ -438,13 +453,15 @@ def _encode_clip(clip: Clip, destination: Path, plan: ConcatPlan, *, ffmpeg, can
         command += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
     command += ["-map", f"0:{clip.video['index']}", "-map", f"0:{clip.audio['index']}" if clip.audio else "1:a:0", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]
     # Scale in display coordinates before fitting the first episode's canvas.
-    # tpad/apad retain audio-only/video-only tails without truncating an episode.
+    # FFmpeg gives both streams the same input time origin. Pad a late first
+    # frame or sample to time zero before filling the tails. Independently
+    # resetting video PTS would erase the audio lead on delayed-video clips.
     duration = f"{clip.duration:.9f}"
     vf = (f"scale=trunc(iw*sar/2)*2:ih,setsar=1,"
           f"scale={plan.width}:{plan.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
           f"pad={plan.width}:{plan.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,"
-          f"fps={plan.fps_expression},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={duration},format=yuv420p")
-    command += ["-vf", vf, "-af", "aresample=48000:async=1:first_pts=0,apad,asetpts=PTS-STARTPTS",
+          f"fps={plan.fps_expression}:start_time=0,tpad=stop_mode=clone:stop_duration={duration},format=yuv420p")
+    command += ["-vf", vf, "-af", "aresample=48000:async=1:first_pts=0,apad",
                 "-t", duration, "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
                 "-r", plan.fps_expression, "-fps_mode", "cfr", "-video_track_timescale", "90000",
                 "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",

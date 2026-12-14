@@ -20,7 +20,7 @@ class UpdateWindow(tk.Toplevel):
         self.version = version
         self.title("检查更新")
         self.transient(app)
-        self.resizable(True, False)
+        self.minsize(360, 200)
         self.events = queue.SimpleQueue()
         self.cancel_event = threading.Event()
         self.preparing = False
@@ -36,10 +36,15 @@ class UpdateWindow(tk.Toplevel):
         ttk.Label(box, textvariable=self.status, wraplength=440).pack(anchor="w", pady=(12, 8))
         self.bar = ttk.Progressbar(box, maximum=100, length=360)
         self.bar.pack(fill="x")
-        self.notes = ttk.Label(box, wraplength=440, justify="left")
-        self.notes.pack(anchor="w", pady=(4, 0))
         row = ttk.Frame(box)
-        row.pack(fill="x", pady=(10, 0))
+        row.pack(side="bottom", fill="x", pady=(10, 0))
+        self.notes_panel = ttk.Frame(box)
+        self.notes = tk.Text(self.notes_panel, width=48, height=8, wrap="word",
+                             font="TkDefaultFont", state="disabled", relief="flat", padx=6, pady=4)
+        scroll = ttk.Scrollbar(self.notes_panel, orient="vertical", command=self.notes.yview)
+        scroll.pack(side="right", fill="y")
+        self.notes.configure(yscrollcommand=scroll.set)
+        self.notes.pack(fill="both", expand=True)
         self.action = ttk.Button(row)
         self.close_button = ttk.Button(row, text="关闭", command=self.close)
         self.close_button.pack(side="right")
@@ -66,7 +71,7 @@ class UpdateWindow(tk.Toplevel):
 
     def _check(self):
         self.action.pack_forget()
-        self.notes.configure(text="")
+        self.notes_panel.pack_forget()
         self.bar.configure(value=0)
         self.status.set("正在查询 GitHub Releases…")
         self._start(lambda: check_update(self.version, self.flavor), "checked")
@@ -112,12 +117,19 @@ class UpdateWindow(tk.Toplevel):
                     self.status.set("当前没有可用的新版本。")
                 else:
                     self.status.set(f"可更新到 {value.version}   ·   {value.size / (1024**2):.1f} MB")
-                    self.notes.configure(text=value.notes.strip()[:1000])
+                    if value.notes.strip():
+                        self.notes.configure(state="normal")
+                        self.notes.delete("1.0", "end")
+                        self.notes.insert("1.0", value.notes.strip())
+                        self.notes.configure(state="disabled")
+                        self.notes.yview_moveto(0)
+                        self.notes_panel.pack(fill="both", expand=True, pady=(10, 0))
                     if getattr(sys, "frozen", False):
                         self._button("下载并重启更新", self._download)
                     else:
                         self._button("打开发布页", lambda: webbrowser.open(
                             "https://github.com/12138cgp/video-toolbox/releases"))
+                    self.tk.call("tk::PlaceWindow", self._w, "widget", self.app)
             elif kind == "progress":
                 self.bar.configure(value=value)
                 self.status.set(f"正在下载更新包… {value}%")

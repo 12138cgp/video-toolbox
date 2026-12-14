@@ -139,15 +139,20 @@ for _d in (S, O):
 # ================================================================ 编码路径
 if SCN == "nvenc":
     print("[显卡加速] 默认就是勾着的那条路，之前一次都没跑过")
-    probe_app = newapp()
-    avail = [k for k, v in probe_app.nvenc_ok.items() if v]
-    probe_app.destroy()
+    app = newapp(nvenc=True)
+    # 构造窗口时只启动异步探测，必须等实际结果再判断本机是否支持 NVENC。
+    import time
+    deadline = time.monotonic() + 60
+    while app.nvenc_detection is None and time.monotonic() < deadline:
+        app.update()
+        time.sleep(0.03)
+    check("显卡探测已完成", app.nvenc_detection is not None)
+    avail = [k for k, v in app.nvenc_ok.items() if v]
     if not avail:
         skip("这台机器没有可用的 NVENC", "自检说两种都不可用")
     else:
         mkv(S / "a.mp4", 200, 200, dur=2)
-        app = newapp(nvenc=True)
-        norm(app, S, O, 400, 400, copyok=False)
+        norm(app, S, O, 400, 400, copyok=False, codec=avail[0])
         f = O / "a.mp4"
         log = "\n".join(app.logs)
         check("产出存在", f.exists(), log[-300:] if not f.exists() else "")
@@ -159,7 +164,7 @@ if SCN == "nvenc":
             r = sh(FF, "-v", "error", "-i", str(f), "-f", "null", "-")
             check("产出能完整解码无报错", not vn.decode_damage(r.stderr),
                   r.stderr.decode("utf-8", "replace")[:150])
-        app.destroy()
+    app.destroy()
 
 elif SCN == "h265tag":
     print("[h265] 必须带 hvc1 标签，否则 ffprobe 正常但剪映打不开")

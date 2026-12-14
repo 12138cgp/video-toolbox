@@ -20,6 +20,8 @@
 
 | 入口 | 重点 |
 | --- | --- |
+| `t_normalize_safety.py` | 输出与原片冲突、扫描后替换素材、编码与帧率一致性、补静音的视频包哈希、批量日志 |
+| `t_batch_integrity.py` | 改名与撤回冲突、打包清单变化和分卷边界 |
 | `t_update_release.py`、`t_update_ui.py` | 正式版和包型识别、下载校验、取消、网络失败，以及更新按钮的状态 |
 | `t_update_install.py` | 临时 Windows 安装中的替换、重启、配置保留和失败回滚 |
 | `t_cover_editor.cjs` | 可选浏览器回归。使用 Node 22+ 和本机 Chrome／Edge，直接打开离线编辑器并检查导出的 ZIP 和 PSD 图层 |

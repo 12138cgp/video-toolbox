@@ -5,6 +5,7 @@ import time
 import tkinter as tk
 import unittest
 from pathlib import Path
+from dataclasses import replace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -37,6 +38,19 @@ class DialogTests(unittest.TestCase):
         dialog = update_ui.UpdateWindow(self.app, "Beta 1.3.0")
         self.until(lambda: dialog.update_info is not None)
         return dialog
+
+    def test_long_notes_keep_confirmation_and_last_line_accessible(self):
+        self.release = replace(self.release, notes=("本次更新包含以下功能。\n" * 200) + "最后一行")
+        dialog = self.show()
+        self.app.update()
+        self.assertTrue(dialog.action.winfo_ismapped())
+        self.assertLess(dialog.action.winfo_rooty() + dialog.action.winfo_height(),
+                        dialog.winfo_screenheight())
+        dialog.notes.yview_moveto(1)
+        self.app.update()
+        self.assertTrue(dialog.notes.get("1.0", "end-1c").endswith("最后一行"))
+        self.assertEqual(dialog.notes.yview()[1], 1.0)
+        dialog.close()
 
     def test_install_then_restart(self):
         def download(release, directory, *, cancel_event, progress):

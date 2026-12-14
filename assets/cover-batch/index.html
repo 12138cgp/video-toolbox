@@ -296,6 +296,7 @@
                         <p class="cb-note" style="margin-top:5px" data-i18n="cover.overrideHint">被指定的那几张显示该文字（整块替换），其余照常排号。</p>
                     </div>
                     <p class="cb-note" id="cbEpPreview"></p>
+                    <div class="cb-status" id="cbNumberIssue" role="alert"></div>
                 </div>
 
                 <div class="cb-card">
@@ -753,17 +754,71 @@
             });
             return map;
         }
-        /* 该集“基准序号”：默认 起始+序号；勾了“按文件名取号”则取背景文件名里最后一段数字（无则回退） */
+        function chineseEpisode(value) {
+            if (/^\d+$/.test(value)) return Number(value);
+            const chars = value.replaceAll("〇", "零").replaceAll("两", "二");
+            const digits = "零一二三四五六七八九";
+            if ([...chars].every(ch => digits.includes(ch))) {
+                return Number([...chars].map(ch => digits.indexOf(ch)).join(""));
+            }
+            const units = {十: 10, 百: 100, 千: 1000};
+            let total = 0, section = 0, digit = 0;
+            for (const ch of chars) {
+                if (digits.includes(ch)) digit = digits.indexOf(ch);
+                else if (ch === "万") {
+                    total += (section + digit) * 10000;
+                    section = digit = 0;
+                } else if (units[ch]) {
+                    section += (digit || 1) * units[ch];
+                    digit = 0;
+                } else return NaN;
+            }
+            return total + section + digit;
+        }
+        // Match the marked forms accepted by video_concat.explicit_episode_number.
+        // null means no number, NaN means contradictory or out-of-range numbers.
+        function filenameEpisode(filename) {
+            const stem = filename.replace(/\.[^.]+$/, "").normalize("NFKC");
+            const numbers = new Set();
+            for (const m of stem.matchAll(/(?:episode|ep|(?<![a-z])e)[\s._-]*(\d+)/gi)) {
+                numbers.add(Number(m[1]));
+            }
+            for (const m of stem.matchAll(/第\s*([\d零〇一二三四五六七八九十百千万两]+)\s*[集话話]/g)) {
+                numbers.add(chineseEpisode(m[1]));
+            }
+            if (numbers.size > 1) return NaN;
+            if (!numbers.size) {
+                const plain = stem.replace(/\d+\s*[x×]\s*\d+|\d{3,4}p\d{0,3}(?![a-z0-9])|(?<!\d)[248]k(?![a-z0-9])|(?<![a-z])v\d+(?![a-z0-9])/gi, " ");
+                const parts = plain.match(/\d+/g);
+                if (!parts) return null;
+                numbers.add(Number(parts[parts.length - 1]));
+            }
+            const number = numbers.values().next().value;
+            return Number.isSafeInteger(number) ? number : NaN;
+        }
         function baseNumber(c, i, bg) {
-            if (c.byFilename) {
-
-                if (bg && bg.name) {
-                    const stem = bg.name.replace(/\.[^.]+$/, "");
-                    const mm = stem.match(/\d+/g);
-                    if (mm && mm.length) return parseInt(mm[mm.length - 1], 10);
-                }
+            if (c.byFilename && bg && Number.isSafeInteger(bg.episode)) {
+                return bg.episode + (state.bgs.length === 1 ? i : 0);
             }
             return c.start + i;
+        }
+        function numberIssue(c) {
+            if (!c.byFilename || !state.bgs.length || (!c.numberOn && !/\{(?:n|label)\}/.test(c.fnameTpl))) return "";
+            const seen = new Map();
+            for (let i = 0; i < c.count; i++) {
+                const bg = bgForIndex(i);
+                const n = baseNumber(c, i, bg);
+                if (Number.isNaN(bg.episode) || !Number.isSafeInteger(n)) {
+                    return isEn() ? "Check the episode markers in " + bg.name :
+                        "文件名中的集号冲突或无效，请修正文件名或关闭按文件名取号：" + bg.name;
+                }
+                if (seen.has(n)) {
+                    return isEn() ? "Duplicate episode " + n + ": " + seen.get(n) + " / " + bg.name :
+                        "第 " + n + " 集重复：" + seen.get(n) + "、" + bg.name + "。请核对底图、数量，或关闭按文件名取号。";
+                }
+                seen.set(n, bg.name);
+            }
+            return "";
         }
         function formatNum(c, num) {
             if (c.numStyle === "cn") return toCN(num);
@@ -831,28 +886,28 @@
         }
 
         async function updatePreview() {
-            if (exportBusy) return;
+            if (exportBusy || importPending) return;
             invalidatePreview();
             setExportDisabled(true);
             const my = previewToken;
             const canvas = $("cbCanvas");
-            const bg = state.bgs.length === 0 ? null : (() => {
-                const c0 = cfg();
-                if (state.curIndex >= c0.count) state.curIndex = c0.count - 1;
-                if (state.curIndex < 0) state.curIndex = 0;
-                return bgForIndex(state.curIndex);
-            })();
-            if (!bg) {
+            const c = cfg();
+            state.curIndex = Math.max(0, Math.min(state.curIndex, c.count - 1));
+            const bg = bgForIndex(state.curIndex);
+            const issue = numberIssue(c);
+            $("cbNumberIssue").textContent = issue;
+            $("cbNumberIssue").classList.toggle("show", Boolean(issue));
+            if (!bg || issue) {
                 canvas.style.display = "none";
-                $("cbEmpty").style.display = "block";
+                $("cbEmpty").style.display = issue ? "none" : "block";
                 $("cbNav").style.display = "none";
                 $("cbExportOne").disabled = true;
                 $("cbExportAll").disabled = true;
                 $("cbOverview").disabled = true; $("cbGallery").replaceChildren();
-                updateEpPreview();
+                if (issue) $("cbEpPreview").textContent = "";
+                else updateEpPreview(c);
                 return;
             }
-            const c = cfg();
 
             // 渲染到全新离屏画布；await 期间可能有新的输入进来，
             // 只有版本号仍一致时才发布到可见画布，避免旧渲染覆盖当前预览
@@ -935,7 +990,7 @@
 
         function refreshDynamicText() {
             updateBgNote();
-            if (state.bgs.length) updateEpPreview(); else updateEpPreview();
+            updateEpPreview();
         }
 
         function afterBgChange() {
@@ -944,38 +999,46 @@
             updatePreview();
         }
 
-        /* 按用户文件顺序导入：同步分配全局序号 slot（并发多次导入也保持调用顺序），
-           每张解码完成后按 slot 有序插入，而不是按解码完成先后追加；
-           解码失败撤销 blob URL 并提示，同一文件可重复导入（每次都是新 URL）。 */
-        let importSlot = 0;
+        // Limit simultaneous decodes on low-memory machines. Promise.all keeps
+        // each batch in selection order, even when a later image decodes first.
+        const importQueue = [];
+        function readBackground(file) {
+            return new Promise(resolve => {
+                const url = URL.createObjectURL(file);
+                const img = new Image();
+                img.onload = () => resolve({ img, name: file.name, url,
+                    episode: filenameEpisode(file.name), w: img.naturalWidth, h: img.naturalHeight });
+                img.onerror = () => {
+                    URL.revokeObjectURL(url);
+                    setStatus((isEn() ? "Import failed: " : "导入失败：") + (file.name || "unknown file"));
+                    resolve(null);
+                };
+                img.src = url;
+            });
+        }
+        async function drainImports() {
+            while (importQueue.length) {
+                const group = importQueue.splice(0, 4);
+                const loaded = await Promise.all(group.map(readBackground));
+                state.bgs.push(...loaded.filter(Boolean));
+                importPending -= group.length;
+                updateBgNote();
+            }
+            afterBgChange();
+        }
         function loadFiles(files) {
             if (exportBusy) { setStatus("导出中，请完成或取消后再导入"); return; }
             const input = [...files], imgs = input.filter(f => /\.(png|jpe?g|webp)$/i.test(f.name));
             hideStatus();
             if (imgs.length !== input.length) setStatus("仅支持 PNG、JPG、WebP 背景，其他文件已跳过");
             if (!imgs.length) return;
-            importPending += imgs.length; setExportDisabled(true); invalidatePreview();
-            const settled = () => { importPending--; afterBgChange(); setExportDisabled(false); };
-            imgs.forEach((file, fi) => {
-                const slot = importSlot++;
-                const url = URL.createObjectURL(file);
-                const img = new Image();
-                img.onload = () => {
-                    const entry = { img, name: file.name, url, w: img.naturalWidth, h: img.naturalHeight, slot };
-                    let at = state.bgs.length;
-                    while (at > 0 && state.bgs[at - 1].slot > slot) at--;
-                    state.bgs.splice(at, 0, entry);
-                    settled();
-                };
-                img.onerror = () => {
-                    URL.revokeObjectURL(url);
-                    const at = state.bgs.findIndex(b => b.slot === slot);
-                    if (at >= 0) state.bgs.splice(at, 1);
-                    setStatus((isEn() ? "Import failed: " : "导入失败：") + (file.name || "unknown file"));
-                    settled();
-                };
-                img.src = url;
-            });
+            const idle = importPending === 0;
+            importQueue.push(...imgs);
+            importPending += imgs.length;
+            setExportDisabled(true);
+            invalidatePreview();
+            updateBgNote();
+            if (idle) drainImports();
         }
 
         function saveBlob(blob, filename) {
@@ -1020,8 +1083,9 @@
         }
         function cancelled() { if (exportCancelled) throw new Error("已取消导出，未保存不完整文件"); }
         async function runExport(all) {
-            if (exportBusy || importPending || !state.bgs.length) return;
+            if (exportBusy || importPending || !previewReady || !state.bgs.length) return;
             const c = cfg(), bgs = state.bgs.slice();
+            if (numberIssue(c)) { updatePreview(); return; }
             const current = Math.min(c.count - 1, Math.max(0, state.curIndex));
             const indexes = all ? Array.from({length: c.count}, (_, i) => i) : [current];
             exportBusy = true; exportCancelled = false; invalidatePreview(); galleryToken++;
