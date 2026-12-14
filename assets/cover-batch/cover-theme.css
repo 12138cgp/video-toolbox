@@ -1,0 +1,86 @@
+/* 绘镜统一界面（素白 / 暗场 × 明暗）：只覆盖颜色、圆角与层次，不改封面渲染、导出与布局逻辑。
+   由 cover-batch.html 的主题桥在 body 上加 hj-ui，并按父页风格切换 ui-darkroom / studio-theme-dark。
+   颜色与 web/src/lib/ui-style.ts 保持一致。 */
+body.hj-ui {
+    --cb-bg: #ffffff; --cb-raised: #ffffff; --cb-sunken: #f1f1ee; --cb-line: #e7e6e1; --cb-line-strong: #d5d4ce;
+    --cb-text: #1a1a19; --cb-text2: #5d5c58; --cb-text3: #8c8a85; --cb-hover: rgba(26, 26, 25, 0.045);
+    --cb-primary: #1a1a19; --cb-on-primary: #ffffff; --cb-brand: #3552f2; --cb-accent: #1a1a19;
+}
+body.hj-ui.studio-theme-dark {
+    --cb-bg: #161617; --cb-raised: #1c1c1e; --cb-sunken: #121213; --cb-line: #28282a; --cb-line-strong: #36363a;
+    --cb-text: #ededec; --cb-text2: #a6a5a1; --cb-text3: #77766f; --cb-hover: rgba(255, 255, 255, 0.05);
+    --cb-primary: #ededec; --cb-on-primary: #111112; --cb-brand: #93a4ff; --cb-accent: #ededec;
+}
+body.hj-ui.ui-darkroom {
+    --cb-bg: #fafaf9; --cb-raised: #ffffff; --cb-sunken: #f0f0ee; --cb-line: #e6e5e2; --cb-line-strong: #d4d3cf;
+    --cb-text: #141414; --cb-text2: #5a5956; --cb-text3: #8d8c88; --cb-hover: rgba(0, 0, 0, 0.04);
+    --cb-primary: #141414; --cb-on-primary: #fafaf9; --cb-brand: #4a6300; --cb-accent: #141414;
+}
+body.hj-ui.ui-darkroom.studio-theme-dark {
+    --cb-bg: #0a0f1a; --cb-raised: #111827; --cb-sunken: #0c1220; --cb-line: #1c2638; --cb-line-strong: #28344a;
+    --cb-text: #e8edf7; --cb-text2: #9ba7bd; --cb-text3: #6b7890; --cb-hover: rgba(148, 180, 255, 0.07);
+    --cb-primary: #d4f84b; --cb-on-primary: #0a0f1a; --cb-brand: #d4f84b; --cb-accent: #d4f84b;
+}
+
+body.hj-ui { background: var(--cb-bg) !important; color: var(--cb-text) !important; font-family: "SF Pro Text", "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 13px; }
+body.hj-ui * { scrollbar-color: var(--cb-line-strong) transparent; }
+body.hj-ui *::-webkit-scrollbar-thumb { background-color: var(--cb-line-strong); }
+
+/* 嵌入绘镜时页面名已在外壳顶栏显示，这里只保留一行说明。 */
+body.hj-ui.hj-embedded .cb-head h1 { display: none; }
+body.hj-ui .cb-head .sub { color: var(--cb-text3); font-size: 12px; }
+body.hj-ui .cb-wrap { max-width: none; padding: 20px 28px 32px; }
+
+/* 左侧参数：去掉卡片外框，分组用发丝线与小标题。 */
+body.hj-ui .cb-card { background: transparent !important; border: 0 !important; border-bottom: 1px solid var(--cb-line) !important; border-radius: 0; padding: 16px 2px; }
+body.hj-ui .cb-card + .cb-card { margin-top: 0; }
+body.hj-ui .cb-card:first-child { padding-top: 4px; }
+body.hj-ui .cb-card h2 { color: var(--cb-text3) !important; font-size: 12px; font-weight: 500; letter-spacing: .02em; text-transform: none; }
+body.hj-ui .cb-card h2 .n { background: var(--cb-sunken) !important; color: var(--cb-text2) !important; border-radius: 4px; }
+body.hj-ui .cb-lbl, body.hj-ui .cb-toggle .t { color: var(--cb-text2) !important; font-size: 12px; }
+body.hj-ui .cb-val, body.hj-ui .cb-note, body.hj-ui .cb-drop span, body.hj-ui .cb-effects summary { color: var(--cb-text3) !important; }
+
+body.hj-ui input.cb-in, body.hj-ui select.cb-in, body.hj-ui input[type=color].cb-color { background-color: var(--cb-raised) !important; border-color: var(--cb-line-strong) !important; color: var(--cb-text) !important; border-radius: 6px; }
+body.hj-ui input.cb-in:focus, body.hj-ui select.cb-in:focus { border-color: var(--cb-brand) !important; }
+body.hj-ui input[type=range].cb-range { background: var(--cb-line) !important; }
+body.hj-ui input[type=range].cb-range::-webkit-slider-thumb { background: var(--cb-text) !important; border-color: var(--cb-bg) !important; box-shadow: 0 0 0 1px var(--cb-line-strong) !important; }
+body.hj-ui input[type=range].cb-range::-moz-range-thumb { background: var(--cb-text) !important; border-color: var(--cb-bg) !important; }
+
+body.hj-ui .cb-drop { background: var(--cb-sunken) !important; border: 1px dashed var(--cb-line-strong) !important; border-radius: 8px; }
+body.hj-ui .cb-drop:hover, body.hj-ui .cb-drop.over { background: var(--cb-hover) !important; border-color: var(--cb-text3) !important; }
+body.hj-ui .cb-drop strong { color: var(--cb-text) !important; font-weight: 500; }
+body.hj-ui .cb-thumb { border-color: var(--cb-line) !important; border-radius: 6px; }
+
+body.hj-ui .cb-sw { background: var(--cb-line-strong) !important; }
+body.hj-ui .cb-toggle input:checked + .cb-sw { background: var(--cb-primary) !important; }
+body.hj-ui .cb-toggle input:checked + .cb-sw::after { background: var(--cb-on-primary) !important; }
+
+body.hj-ui .cb-chip { background: transparent !important; border-color: var(--cb-line-strong) !important; color: var(--cb-text) !important; border-radius: 6px; }
+body.hj-ui .cb-chip:hover { background: var(--cb-hover) !important; border-color: var(--cb-text3) !important; }
+body.hj-ui .cb-grid9 button { background: var(--cb-raised) !important; border-color: var(--cb-line-strong) !important; border-radius: 6px; }
+body.hj-ui .cb-grid9 button span { background: var(--cb-text3) !important; }
+body.hj-ui .cb-grid9 button:hover { border-color: var(--cb-text3) !important; }
+body.hj-ui .cb-grid9 button.sel { background: var(--cb-primary) !important; border-color: var(--cb-primary) !important; }
+body.hj-ui .cb-grid9 button.sel span { background: var(--cb-on-primary) !important; }
+
+body.hj-ui .cb-btn { border-radius: 6px; font-weight: 500; font-size: 13px; padding: 9px 11px; }
+body.hj-ui .cb-btn-primary { background: var(--cb-primary) !important; color: var(--cb-on-primary) !important; }
+body.hj-ui .cb-btn-primary:not(:disabled):hover { opacity: .88; }
+body.hj-ui .cb-btn-ghost { background: transparent !important; color: var(--cb-text) !important; border: 1px solid var(--cb-line-strong) !important; }
+body.hj-ui .cb-btn-ghost:not(:disabled):hover { background: var(--cb-hover) !important; }
+
+/* 右侧预览：一块凹陷面板，作品居中。 */
+body.hj-ui .cb-stage { background: var(--cb-sunken) !important; border: 1px solid var(--cb-line) !important; border-radius: 12px; }
+body.hj-ui #cbCanvas { box-shadow: 0 8px 28px rgba(0, 0, 0, .14) !important; border-radius: 4px; }
+body.hj-ui .cb-empty { color: var(--cb-text3) !important; }
+body.hj-ui .cb-nav button { background: var(--cb-raised) !important; border-color: var(--cb-line-strong) !important; color: var(--cb-text) !important; border-radius: 6px; }
+body.hj-ui .cb-nav button:hover:not(:disabled) { border-color: var(--cb-text3) !important; }
+body.hj-ui .cb-cur { color: var(--cb-text) !important; }
+body.hj-ui .cb-cur .dim, body.hj-ui .cb-prog-label { color: var(--cb-text3) !important; }
+body.hj-ui .cb-prog { background: var(--cb-line) !important; }
+body.hj-ui .cb-prog .fill { background: var(--cb-primary) !important; }
+body.hj-ui .cb-gallery button { border-color: var(--cb-line) !important; border-radius: 6px; }
+body.hj-ui .cb-gallery button[aria-current="true"] { border-color: var(--cb-brand) !important; box-shadow: 0 0 0 1px var(--cb-brand) !important; }
+body.hj-ui .cb-status { border-radius: 6px; }
+body.hj-ui .cb-drop:focus-visible, body.hj-ui button:focus-visible, body.hj-ui summary:focus-visible, body.hj-ui .cb-toggle input:focus-visible + .cb-sw { outline-color: var(--cb-brand); }
+@media (max-width: 880px) { body.hj-ui .cb-wrap { padding: 14px 14px 24px; } }

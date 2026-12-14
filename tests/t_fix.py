@@ -13,7 +13,7 @@ B = WORK_ROOT / "fix"
 FF, FP = shutil.which("ffmpeg"), shutil.which("ffprobe")
 SCN = sys.argv[1] if len(sys.argv) > 1 else "all"
 CASES = ["rn_lock", "rn_undo_dir", "rn_badchar", "rn_deep",
-         "cv_over", "cv_stale", "cv_badframes", "cv_reenc_ok",
+         "cv_over", "cv_del_protect", "cv_stale", "cv_badframes", "cv_reenc_ok",
          "pk_stale", "pk_samezip", "norm_outdir"]
 
 if SCN == "all":
@@ -258,6 +258,32 @@ elif SCN == "cv_over":
     drive(app, [lambda a: a._cv_preview(), lambda a: a._cv_start()])
     check("勾了覆盖之后真的重做了", out.stat().st_mtime_ns != first,
           "\n".join(l for l in app.logs if "OK" in l or "已存在" in l))
+    app.destroy()
+
+elif SCN == "cv_del_protect":
+    original = S / "season" / "EP01.mp4"
+    mkv(original)
+    source_bytes = original.read_bytes()
+    app = newapp()
+    app.var_cv_op.set("del"); app._cv_op_changed()
+    app.var_cv_vdir.set(str(S)); app.var_cv_odir.set(str(original.parent))
+    app.var_cv_recur.set(True); app.var_cv_frames.set("1"); app.var_cv_over.set(True)
+    app._cv_preview()
+    app._cv_start()
+    check("拒绝覆盖递归输入的原片", any(p[1] == "输出与原片重合" for p in POPUPS)
+          and original.read_bytes() == source_bytes)
+    output = B / "previous-episode.mp4"
+    output.write_bytes(source_bytes)
+    stats = app._video_stats
+    def stop_at_verification(path, *args):
+        if Path(path) != original:
+            app.cancel_flag.set()
+        return stats(path, *args)
+    app._video_stats = stop_at_verification
+    cfg = dict(app.cfg, cv_op="del", cv_frames=1, cv_quality="reencode", use_nvenc=False)
+    success = app._cv_one({"video": original}, output, cfg, 1, 1)
+    check("中止最终校验保留上一版成品", not success and app.cancel_flag.is_set()
+          and output.read_bytes() == source_bytes)
     app.destroy()
 
 elif SCN == "cv_stale":

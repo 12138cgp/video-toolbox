@@ -1,5 +1,7 @@
 # 第三方组件
 
+封面编辑器的内置字体、JSZip、ag-psd 及附带依赖保留各自许可。字体与 JSZip 的许可文本位于 `assets/cover-batch/licenses/`，PSD 写入库及其依赖的署名与许可位于 `assets/cover-batch/vendor/js/ag-psd.LICENSE.txt`。
+
 视频工具箱自有代码使用根目录 `LICENSE` 所载 PolyForm Noncommercial 1.0.0，署名要求见 `NOTICE`。这一许可仅适用于有权按该许可提供的项目代码；第三方组件继续适用各自的许可证，其授权范围不因本项目的非商业使用限制而改变。
 
 本源码仓库不包含 FFmpeg 可执行文件或带 FFmpeg 的安装包。用户可主动运行 `scripts/setup-ffmpeg.ps1`，从 Gyan Doshi 的官方发布下载以下固定版本用于本地运行。应用启动时不会自动下载软件。

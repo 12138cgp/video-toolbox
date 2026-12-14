@@ -17,10 +17,12 @@ import argparse
 import hashlib
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import NoReturn
 
@@ -31,6 +33,7 @@ SOURCE = PROJECT_ROOT / "video_normalizer.py"
 NVENC_SUPPORT = PROJECT_ROOT / "nvenc_support.py"
 DURATION_STATS = PROJECT_ROOT / "duration_stats.py"
 VIDEO_CONCAT = PROJECT_ROOT / "video_concat.py"
+FOLDER_PICKER = PROJECT_ROOT / "folder_picker.py"
 ICON = PROJECT_ROOT / "icon.ico"
 VERSION_FILE = PROJECT_ROOT / "version.txt"
 USER_GUIDE = PROJECT_ROOT / "使用说明.txt"
@@ -136,6 +139,9 @@ def preflight() -> None:
         (NVENC_SUPPORT, "NVENC 兼容后端模块"),
         (DURATION_STATS, "原脚本时长统计模块"),
         (VIDEO_CONCAT, "多集拼接后端模块"),
+        (FOLDER_PICKER, "文件夹选择窗口"),
+        (PROJECT_ROOT / "update_helper.ps1", "Windows 更新助手"),
+        (PROJECT_ROOT / "assets" / "cover-batch" / "index.html", "封面编辑器"),
         (ICON, "图标 icon.ico"),
         (VERSION_FILE, "Windows 版本信息 version.txt"),
         (USER_GUIDE, "使用说明"),
@@ -160,6 +166,7 @@ def preflight() -> None:
         compile(NVENC_SUPPORT.read_bytes(), str(NVENC_SUPPORT), "exec")
         compile(DURATION_STATS.read_bytes(), str(DURATION_STATS), "exec")
         compile(VIDEO_CONCAT.read_bytes(), str(VIDEO_CONCAT), "exec")
+        compile(FOLDER_PICKER.read_bytes(), str(FOLDER_PICKER), "exec")
     except (OSError, SyntaxError) as exc:
         fail(f"应用源码未通过语法检查：{exc}")
 
@@ -212,6 +219,10 @@ def pyinstaller_command(mode: str, stage: Path, work: Path, spec: Path) -> list[
         "duration_stats",
         "--hidden-import",
         "video_concat",
+        "--add-data",
+        f"{PROJECT_ROOT / 'assets' / 'cover-batch'}{os.pathsep}assets/cover-batch",
+        "--add-data",
+        f"{PROJECT_ROOT / 'update_helper.ps1'}{os.pathsep}.",
         "--distpath",
         str(stage),
         "--workpath",
@@ -378,11 +389,37 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "mode",
         nargs="?",
-        choices=("all", "onefile", "dir"),
+        choices=("all", "onefile", "dir", "release"),
         default="all",
-        help="构建模式：all（默认）、onefile 或 dir",
+        help="构建 all（默认）、onefile、dir 或可上传 GitHub 的 release",
     )
     return parser.parse_args()
+
+
+def package_release() -> Path:
+    from update_release import ASSETS
+    source = SOURCE.read_text(encoding="utf-8")
+    version_match = re.search(r'^APP_VER = "Beta (\d+\.\d+\.\d+)"$', source, re.MULTILINE)
+    if not version_match:
+        fail("无法识别源码版本。")
+    version = version_match.group(1)
+    if f"Beta {version}'" not in VERSION_FILE.read_text(encoding="utf-8"):
+        fail("Windows 版本资源与应用版本不一致。")
+    destination = DIST_ROOT / "releases" / ("v" + version)
+    stage = BUILD_ROOT / "stage" / "release"
+    remove_generated_tree(stage)
+    stage.mkdir(parents=True)
+    shutil.copyfile(DIST_ROOT / "onefile" / (APP_NAME + ".exe"), stage / ASSETS["onefile"])
+    folder = DIST_ROOT / "dir" / APP_NAME
+    with zipfile.ZipFile(stage / ASSETS["portable"], "w", zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+        for file in sorted(folder.rglob("*")):
+            if file.is_file():
+                archive.write(file, file.relative_to(folder.parent))
+    with zipfile.ZipFile(stage / ASSETS["portable"]) as archive:
+        if archive.testzip():
+            fail("便携版 ZIP 完整性校验失败。")
+    publish_stage(stage, destination)
+    return destination
 
 
 def main() -> None:
@@ -390,8 +427,10 @@ def main() -> None:
     preflight()
     started = time.monotonic()
 
-    modes = ("dir", "onefile") if args.mode == "all" else (args.mode,)
+    modes = ("dir", "onefile") if args.mode in ("all", "release") else (args.mode,)
     outputs = [build_mode(mode) for mode in modes]
+    if args.mode == "release":
+        outputs.append(package_release())
 
     print(f"\n全部完成，用时 {time.monotonic() - started:.1f} 秒。")
     for output in outputs:

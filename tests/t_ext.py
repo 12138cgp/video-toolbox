@@ -404,6 +404,7 @@ elif SCN == "cfg":
                                    encoding="utf-8")
     app = newapp()
     check("老 config.json 被迁移过来", vn.CONFIG_PATH.exists())
+    check("旧配置使用快速 CPU 编码", app.var_cpu_preset.get() == "快速")
     check("迁移后值还在", (app.var_w.get(), app.var_h.get()) == ("1080", "1920"),
           (app.var_w.get(), app.var_h.get()))
     app.destroy()
@@ -432,9 +433,12 @@ elif SCN == "cfg":
     check("坏字段有提示", "[配置]" in lg and "回落" in lg,
           [x for x in lg.splitlines() if "配置" in x][:2])
     app.var_w.set("720"); app.var_h.set("1280"); app.var_codec.set("h265")
+    app.var_cpu_preset.set("原版")
     app.save_config(silent=True)
     app.destroy()
     app = newapp()
+    check("CPU 原版速度设置可以保存", app.cfg["cpu_preset"] == "slow"
+          and app.var_cpu_preset.get() == "原版")
     check("保存的值下次能读回来",
           (app.var_w.get(), app.var_h.get(), app.var_codec.get()) == ("720", "1280", "h265"),
           (app.var_w.get(), app.var_h.get(), app.var_codec.get()))

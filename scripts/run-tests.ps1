@@ -2,7 +2,8 @@ param(
     [string]$Python = $env:VIDEO_TOOLBOX_PYTHON,
     [string[]]$Suite = @(
         't_duration.py', 't_nvenc.py', 't_concat.py', 't_concat_ui.py', 'qa.py', 't_rn.py', 't_cv.py', 't_cvq.py', 't_cvx.py',
-        't_mark.py', 't_fix.py', 't_ext.py', 't_ext2.py', 't_out.py'
+        't_mark.py', 't_fix.py', 't_ext.py', 't_ext2.py', 't_out.py', 't_folder_picker.py',
+        't_update_release.py', 't_update_install.py', 't_update_ui.py'
     )
 )
 

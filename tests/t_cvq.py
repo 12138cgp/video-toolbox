@@ -2,6 +2,7 @@
 """封面画质验证：无损路径要真的没重编码原片，不支持的源要能自动回退。"""
 import json, os, shutil, subprocess, sys, threading
 from pathlib import Path
+from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -9,7 +10,7 @@ WORK_ROOT = Path(os.environ.get("VIDEO_TOOLBOX_TEST_ROOT", Path(__file__).parent
 B = WORK_ROOT / "cvq"
 FF, FP = shutil.which("ffmpeg"), shutil.which("ffprobe")
 SCN = sys.argv[1] if len(sys.argv) > 1 else "all"
-CASES = ["lossless", "roundtrip", "fallback", "hevc", "cjk"]
+CASES = ["lossless", "roundtrip", "fallback", "hevc", "cjk", "metadata"]
 
 if SCN == "all":
     shutil.rmtree(B, ignore_errors=True); B.mkdir(parents=True)
@@ -168,6 +169,42 @@ elif SCN == "roundtrip":
           "%d vs %d 帧，不一致 %d" % (len(back), len(orig),
                                      sum(1 for a, b in zip(back, orig) if a != b)))
     app.destroy()
+
+elif SCN == "metadata":
+    app = App.__new__(App)
+    app.log, app.ffprobe, app.cancel_flag = print, FP, threading.Event()
+    src, rotated, multi = (S / name for name in ("single.mp4", "rotated.mp4", "multi.mp4"))
+    mkv(src, w=160, h=90, dur=1)
+    subprocess.run([FF, "-v", "error", "-y", "-display_rotation", "90", "-i", str(src),
+                    "-map", "0", "-c", "copy", str(rotated)], check=True)
+    subprocess.run([FF, "-v", "error", "-y", "-i", str(src), "-f", "lavfi", "-i",
+                    "testsrc2=s=320x180:r=24:d=1", "-map", "0:v", "-map", "1:v",
+                    "-c:v:0", "copy", "-c:v:1", "libx264", str(multi)], check=True)
+    for path in (src, rotated, multi):
+        expected = (app._probe(path), app._cv_srcparams(path))
+        cfg = {"cv_frames": 1, "cv_op": "del", "cv_quality": "reencode"}
+        with patch.object(app, "_cv_reencode", return_value=True) as encode, \
+                patch.object(subprocess, "Popen", wraps=subprocess.Popen) as probes:
+            app._cv_one({"video": path}, O / "out.mp4", cfg, 1, 1)
+        info, sp = encode.call_args.args[3:5]
+        check(path.name + "一次探测与原来两次读取的字段全部一致",
+              probes.call_count == 1 and (info, sp) == expected)
+        if path == rotated:
+            check("显示旋转保留，不能误走无损", info["rotation"] % 180 == 90
+                  and (info["w"], info["h"]) == (90, 160) and app._cv_why_not_lossless(sp, info))
+        if path == multi:
+            check("双视频流选最大画面并禁用无损", info["vindex"] == 1 and info["w"] == 320 and sp is None)
+
+    actual_probe = vn.read_probe_metadata
+    def reject_combined(path, **kwargs):
+        if ":stream_tags=rotate" in kwargs["entries"] and App.CV_PROBE in kwargs["entries"]:
+            raise subprocess.CalledProcessError(1, "ffprobe")
+        return actual_probe(path, **kwargs)
+    with patch.object(vn, "read_probe_metadata", side_effect=reject_combined), \
+            patch.object(app, "_cv_reencode", return_value=True) as encode:
+        app._cv_one({"video": rotated}, O / "out.mp4", cfg, 1, 1)
+    check("旧 ffprobe 拒绝组合时分开读取参数和旋转",
+          encode.call_args.args[3:5] == (app._probe(rotated), app._cv_srcparams(rotated)))
 
 elif SCN == "fallback":
     print("[自动回退] 不支持的源不能失败，要自己转成重编码")

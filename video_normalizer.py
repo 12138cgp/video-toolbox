@@ -27,7 +27,13 @@ from fractions import Fraction
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from duration_stats import DurationCancelled, calculate_total_video_duration
+from duration_stats import (
+    DurationCancelled, calculate_total_video_duration, get_video_duration_with_ffmpeg,
+    read_probe_metadata,
+)
+from folder_picker import choose_folder
+from cover_editor import open_editor
+from update_ui import UpdateWindow
 from video_concat import (
     ConcatCancelled, ConcatError, build_plan as build_concat_plan,
     concatenate, discover_episodes,
@@ -86,6 +92,8 @@ PRESETS = [
     ("自定义", 0, 0),
 ]
 
+CPU_PRESET_LABELS = {"veryfast": "快速", "slow": "原版"}
+
 DEFAULT_CONFIG = {
     "target_w": 1440,
     "target_h": 2560,
@@ -94,6 +102,7 @@ DEFAULT_CONFIG = {
     "sharpen": False,
     "fps": "",
     "use_nvenc": True,
+    "cpu_preset": "veryfast",
     "bitrate_scale": 1.0,
     "fit": "pad",
     "copy_ok": True,
@@ -199,7 +208,7 @@ ICON_B64 = {
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 APP_NAME = "视频工具箱"
-APP_VER = "Beta 1.2.0"
+APP_VER = "Beta 1.3.1"
 APP_AUTHOR = "Freegive"
 
 _TMP_SEQ = 0
@@ -771,6 +780,7 @@ class App(tk.Tk):
         "sharpen": lambda v: isinstance(v, bool),
         "fps": lambda v: isinstance(v, str),
         "use_nvenc": lambda v: isinstance(v, bool),
+        "cpu_preset": lambda v: v in CPU_PRESET_LABELS,
         "bitrate_scale": lambda v: isinstance(v, (int, float)) and 0.1 <= float(v) <= 10,
         "fit": lambda v: v in ("pad", "crop", "stretch"),
         "copy_ok": lambda v: isinstance(v, bool),
@@ -897,6 +907,8 @@ class App(tk.Tk):
             sharpen=bool(self.var_sharpen.get()),
             fps=fps_s,
             use_nvenc=bool(self.var_nvenc.get()),
+            cpu_preset=next(key for key, label in CPU_PRESET_LABELS.items()
+                            if label == self.var_cpu_preset.get()),
             bitrate_scale=bs,
             fit=self.var_fit.get(),
             copy_ok=bool(self.var_copyok.get()),
@@ -916,6 +928,7 @@ class App(tk.Tk):
         self.var_sharpen.set(c["sharpen"])
         self.var_fps.set(c["fps"])
         self.var_nvenc.set(c["use_nvenc"])
+        self.var_cpu_preset.set(CPU_PRESET_LABELS[c["cpu_preset"]])
         self.var_bscale.set(str(c["bitrate_scale"]))
         self.var_fit.set(c["fit"])
         self.var_copyok.set(c["copy_ok"])
@@ -989,8 +1002,9 @@ class App(tk.Tk):
     def _section_title(self, master, num, title, hint=""):
         bar = tk.Frame(master, bg=C["card"])
         bar.pack(fill="x", padx=SP["card"], pady=(SP["card"], SP["gap"]))
-        tk.Label(bar, text=num, bg=C["accent_bg"], fg=C["accent"],
-                 font=ui_font(F["small"], "bold"), width=2).pack(side="left")
+        if num:
+            tk.Label(bar, text=num, bg=C["accent_bg"], fg=C["accent"],
+                     font=ui_font(F["small"], "bold"), width=2).pack(side="left")
         tk.Label(bar, text=title, bg=C["card"], fg=C["text"],
                  font=ui_font(F["h2"], "bold")).pack(side="left", padx=(8, 0))
         if hint:
@@ -1006,7 +1020,8 @@ class App(tk.Tk):
         ("norm", "规格统一", "把一个文件夹里分辨率不齐的视频，统一成同一规格"),
         ("rename", "批量改名", "给文件名加前缀、去掉指定内容，先预览再执行"),
         ("pack", "分卷打包", "按 EP 编号顺序打包成 zip，超过设定大小自动分卷"),
-        ("cover", "封面", "按序号一一配对，给片头加封面或从片头去掉封面"),
+        ("maker", "批量制作封面", "给底图排版、编集号并导出封面"),
+        ("cover", "加／去片头封面", "按序号一一配对，给片头加封面或从片头去掉封面"),
         ("concat", "多集拼接", "把同一文件夹里的多集视频，按集号顺序合成一个 MP4"),
         ("guide", "使用指南", "每个功能什么时候用、怎么用、哪里容易踩坑"),
     ]
@@ -1055,6 +1070,7 @@ class App(tk.Tk):
                  font=ui_font(F["small"], "bold")).pack(anchor="w", padx=16)
         tk.Label(sig, text=APP_VER, bg="#1F2733", fg="#5D6675",
                  font=ui_font(F["small"])).pack(anchor="w", padx=16)
+        ttk.Button(sig, text="检查更新", command=self._open_update).pack(anchor="w", padx=16, pady=(4, 0))
 
         self.lbl_navtip = tk.Label(nav, text="", bg="#1F2733", fg="#6B7686",
                                    font=ui_font(F["small"]), wraplength=int(152 * DPI_SCALE),
@@ -1065,10 +1081,34 @@ class App(tk.Tk):
         self._build_page_rename(self.page_body["rename"])
         self._build_page_pack(self.page_body["pack"])
         self._build_page_cover(self.page_body["cover"])
+        self._build_page_maker(self.page_body["maker"])
         self._build_page_concat(self.page_body["concat"])
         self._build_page_guide(self.page_body["guide"])
         self._show_page("norm")
         self._sync_primary()
+
+    def _open_update(self):
+        if self.worker and self.worker.is_alive():
+            messagebox.showinfo("检查更新", "请等当前文件处理任务结束后再更新。", parent=self)
+            return
+        UpdateWindow(self, APP_VER)
+
+    def _build_page_maker(self, page):
+        card = self._card(page)
+        card.pack(fill="x", padx=SP["page"], pady=SP["page"])
+        self._section_title(card, "", "批量制作封面", "")
+        self._lab(card, "导入封面底图，设置剧名、集号和文件名，再批量导出。").pack(
+            anchor="w", padx=SP["card"], pady=(0, SP["row"]))
+        self.btn_maker = FlatButton(card, "打开封面编辑器", kind="primary", command=self._open_cover_editor)
+        self.btn_maker.pack(anchor="w", padx=SP["card"], pady=(0, SP["row"]))
+        self._lab(card, "编辑器在本机浏览器中打开，可离线使用。", size=F["small"], fg=C["text3"]).pack(
+            anchor="w", padx=SP["card"], pady=(0, SP["card"]))
+
+    def _open_cover_editor(self):
+        try:
+            open_editor()
+        except OSError as exc:
+            messagebox.showerror("打开封面编辑器失败", str(exc), parent=self)
 
     def _set_icon(self):
         """窗口和任务栏图标。iconphoto 要留住 PhotoImage 引用，不然会被回收成空白。"""
@@ -1088,6 +1128,11 @@ class App(tk.Tk):
     # ---------------- 使用指南 ----------------
     # 每条：功能名、什么时候用、步骤、最容易踩的坑
     GUIDE = [
+        ("批量制作封面", "同一张底图制作一季封面，或为多张底图分别排版", [
+            "打开封面编辑器并导入底图",
+            "设置集号、标题和文件名，按需要逐集调整",
+            "核对预览，选择图片格式或分层 PSD 后导出",
+        ], "要把做好的封面加到片头，请导出图片，再使用「加／去片头封面」按集号配对。"),
         ("多集拼接", "把一部剧的多集视频按顺序连成一个完整视频", [
             "选择放有分集视频的文件夹，只读取这一层，不包含子文件夹",
             "点「预览顺序」，核对集号、文件名、时长和拼接方式",
@@ -1153,7 +1198,7 @@ class App(tk.Tk):
         head.pack(fill="x", padx=SP["page"], pady=(SP["page"], SP["gap"]))
         tk.Label(head, text="三分钟上手", bg=C["bg"], fg=C["text"],
                  font=ui_font(F["h1"], "bold")).pack(side="left")
-        tk.Label(head, text="五个功能各自解决一件事，互不影响，可以只用其中一个",
+        tk.Label(head, text="从左侧选择功能，按下列步骤操作",
                  bg=C["bg"], fg=C["text3"], font=ui_font(F["small"])).pack(
             side="left", padx=(10, 0), pady=(5, 0))
 
@@ -1243,7 +1288,7 @@ class App(tk.Tk):
                  fg=C["text3"], font=ui_font(F["small"])).pack(anchor="w")
 
         tk.Frame(wrap, bg=C["line"], height=1).pack(fill="x", pady=(14, 14))
-        tk.Label(wrap, text="左边五个功能各管一件事，选一个开始就行：", bg=C["card"],
+        tk.Label(wrap, text="从左侧选择需要的功能。", bg=C["card"],
                  fg=C["text2"], font=ui_font(F["body"]), anchor="w").pack(
             fill="x", pady=(0, 10))
 
@@ -1387,6 +1432,13 @@ class App(tk.Tk):
             side="left", padx=(0, 14))
         self.var_sharpen = tk.BooleanVar()
         CheckBox(r, "轻度锐化", self.var_sharpen).pack(side="left")
+
+        r = tk.Frame(f1, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["row"]))
+        self._lab(r, "CPU 编码速度").pack(side="left")
+        self.var_cpu_preset = tk.StringVar(value=CPU_PRESET_LABELS["veryfast"])
+        ttk.Combobox(r, textvariable=self.var_cpu_preset, width=7, state="readonly",
+                     font=ui_font(F["body"]), values=list(CPU_PRESET_LABELS.values())).pack(
+            side="left", padx=(6, 0))
 
         r = tk.Frame(f1, bg=C["card"]); r.pack(fill="x", padx=SP["card"], pady=(0, SP["card"]))
         self.var_nvenc = tk.BooleanVar()
@@ -1882,8 +1934,7 @@ class App(tk.Tk):
             text=next(h for k, _t, h in self.RN_MODES if k == mode))
 
     def _rn_pick(self):
-        d = filedialog.askdirectory(title="选择要改名的文件夹",
-                                    initialdir=self.var_rn_dir.get() or None)
+        d = choose_folder(self, title="选择要改名的文件夹", initialdir=self.var_rn_dir.get())
         if d:
             self.var_rn_dir.set(os.path.normpath(d))
 
@@ -2425,8 +2476,7 @@ class App(tk.Tk):
         self.pk_plan = []
 
     def _pk_pick(self):
-        d = filedialog.askdirectory(title="选择要打包的文件夹",
-                                    initialdir=self.var_pk_dir.get() or None)
+        d = choose_folder(self, title="选择要打包的文件夹", initialdir=self.var_pk_dir.get())
         if d:
             self.var_pk_dir.set(os.path.normpath(d))
 
@@ -2754,8 +2804,8 @@ class App(tk.Tk):
             self.lbl_cg_out.config(text="输出留空：在视频文件夹旁生成「文件夹名_拼接.mp4」")
 
     def _cg_pick(self):
-        folder = filedialog.askdirectory(title="选择同一部剧的分集视频文件夹",
-                                         initialdir=self.var_cg_dir.get() or None)
+        folder = choose_folder(self, title="选择同一部剧的分集视频文件夹",
+                               initialdir=self.var_cg_dir.get())
         if folder:
             self.var_cg_dir.set(os.path.normpath(folder))
             self.var_cg_out.set("")
@@ -3091,20 +3141,18 @@ class App(tk.Tk):
             text=f"帧　（24fps 约 {n / 24:.2f} 秒，30fps 约 {n / 30:.2f} 秒）")
 
     def _cv_pick_v(self):
-        d = filedialog.askdirectory(title="选择视频文件夹",
-                                    initialdir=self.var_cv_vdir.get() or None)
+        d = choose_folder(self, title="选择视频文件夹", initialdir=self.var_cv_vdir.get())
         if d:
             self.var_cv_vdir.set(os.path.normpath(d))
 
     def _cv_pick_c(self):
-        d = filedialog.askdirectory(title="选择封面文件夹",
-                                    initialdir=self.var_cv_cdir.get() or None)
+        d = choose_folder(self, title="选择封面文件夹", initialdir=self.var_cv_cdir.get())
         if d:
             self.var_cv_cdir.set(os.path.normpath(d))
 
     def _cv_pick_o(self):
-        d = filedialog.askdirectory(title="选择输出文件夹",
-                                    initialdir=self.var_cv_odir.get() or None)
+        d = choose_folder(self, title="选择输出文件夹", initialdir=self.var_cv_odir.get(),
+                          allow_create=True)
         if d:
             self.var_cv_odir.set(os.path.normpath(d))
 
@@ -3190,6 +3238,7 @@ class App(tk.Tk):
             messagebox.showinfo("没有视频", "这个文件夹里没有视频文件。")
             return
 
+        self.cv_source_paths = {p.resolve() for p in vids}
         covers = {}
         dup_cover = {}
         if adding:
@@ -3327,6 +3376,12 @@ class App(tk.Tk):
             if out_dir.resolve() == Path(self.var_cv_vdir.get()).resolve():
                 messagebox.showerror("输出目录", "输出目录不能和视频目录相同。")
                 return
+            if self.var_cv_over.get():
+                for item in self.cv_plan:
+                    dest = out_dir / item["video"].with_suffix(".mp4").name
+                    if dest.resolve() in self.cv_source_paths:
+                        messagebox.showerror("输出与原片重合", f"将覆盖原始视频，请更换输出文件夹。\n{dest}")
+                        return
             out_dir.mkdir(parents=True, exist_ok=True)
         except Exception as e:
             messagebox.showerror("输出目录", f"建不了输出目录：{e}")
@@ -3422,28 +3477,26 @@ class App(tk.Tk):
         return dest.with_name("%s.%s.vn-%d-%d.part"
                               % (dest.stem[:80], tag, os.getpid(), self._cv_seq))
 
-    def _cv_srcparams(self, path):
+    def _cv_srcparams(self, path, metadata=None):
         """把原片的编码参数原样读出来。
 
         无损拼接成立的前提是两段的解码参数完全一致：编码器、profile、level、
         像素格式、色彩标记、分辨率、帧率、时间基。mp4 的解码配置取自第一段，
         差一项就可能让播放器拿封面的参数去解正片，画面当场花掉。
         """
-        try:
-            p = run_hidden([self.ffprobe, "-v", "error", "-show_entries", self.CV_PROBE,
-                            "-of", "json", str(path)], timeout=60)
-            if p.returncode != 0:
+        if metadata is None:
+            try:
+                metadata = read_probe_metadata(path, ffprobe=self.ffprobe, entries=self.CV_PROBE,
+                                               cancel_event=self.cancel_flag, timeout=60)
+            except (OSError, subprocess.SubprocessError, ValueError):
                 return None
-            data = json.loads(p.stdout.decode("utf-8", "replace"))
-        except Exception:
-            return None
-        streams = data.get("streams") or []
+        streams = metadata.get("streams") or []
         vids = [x for x in streams if x.get("codec_type") == "video"
                 and not (x.get("disposition") or {}).get("attached_pic")]
         auds = [x for x in streams if x.get("codec_type") == "audio"]
         if len(vids) != 1:
             return None
-        v, fmt = vids[0], (data.get("format") or {})
+        v, fmt = vids[0], (metadata.get("format") or {})
 
         def num(x, d=0):
             try:
@@ -3654,29 +3707,34 @@ class App(tk.Tk):
         if st != "ok" or not src_pkts:
             return False, "原片帧数读不出"
 
+        reason = "切除失败"
         def produce(tmp):
+            nonlocal reason
             rc2, e2 = self._run_killable(
                 [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
                  "-ss", "%.6f" % cut_t, "-i", str(v), "-c", "copy",
                  "-avoid_negative_ts", "make_zero",
                  "-movflags", "+faststart", "-f", "mp4", str(tmp)], watch=tmp)
-            return rc2 == 0 and not decode_damage(e2)
+            if rc2 != 0 or decode_damage(e2):
+                return False
+            st2, _, out_pkts = self._video_stats(tmp)
+            if st2 != "ok" or out_pkts is None:
+                reason = "产出读不出"
+                return False
+            if out_pkts != src_pkts - frames:
+                reason = "帧数 %d，应为 %d" % (out_pkts, src_pkts - frames)
+                return False
+            return not self.cancel_flag.is_set()
 
         good, rn_err = atomic_write(dest, produce)
-        if not good:
-            return False, rn_err or "切除失败"
-        st2, _, out_pkts = self._video_stats(dest)
-        if st2 != "ok" or out_pkts is None:
-            self._cv_drop(dest)
-            return False, "产出读不出"
-        if out_pkts != src_pkts - frames:
-            self._cv_drop(dest)
-            return False, "帧数 %d，应为 %d" % (out_pkts, src_pkts - frames)
-        return True, ""
+        return good, "" if good else (rn_err or reason)
 
     def _cv_one(self, pl, dest, cfg, idx, total):
         v = pl["video"]
-        info = self._probe(v)
+        # 一次读取主画面与封面编码参数。旧探针遇到不支持的组合时保留分开读取。
+        metadata = self._probe_metadata(v, self.cancel_flag, extra_entries=self.CV_PROBE +
+                                        ":stream_tags=rotate")
+        info = self._video_info(metadata) if metadata is not None else self._probe(v, self.cancel_flag)
         if info is None:
             self.log("[%d/%d] %s  读不出视频流，跳过" % (idx, total, v.name))
             return False
@@ -3688,16 +3746,17 @@ class App(tk.Tk):
                 else "去掉开头 %d 帧（%.2f 秒）" % (frames, dur))
         self.log("[%d/%d] %s  %dx%d @%.4gfps  %s" % (idx, total, v.name, w, h, fps, what))
 
-        sp = self._cv_srcparams(v)
+        sp = self._cv_srcparams(v, metadata)
         if cfg.get("cv_quality", "lossless") == "lossless":
             why = self._cv_why_not_lossless(sp, info)
             if why:
                 self.log("      无损模式用不了（%s），改为整条重编码" % why)
             else:
-                self.log("      原片 %s → 封面按同参数编码，原片直接拷贝" % self._cv_desc(sp))
                 if adding:
+                    self.log("      原片 %s → 封面按同参数编码，原片直接拷贝" % self._cv_desc(sp))
                     ok, why2 = self._cv_add_lossless(pl, dest, cfg, sp, frames)
                 else:
+                    self.log("      正在检查去封面的切点，关键帧可以直接复制视频")
                     ok, why2 = self._cv_del_lossless(v, dest, sp, frames)
                 if ok:
                     self.log("      OK  无损完成，原片未重编码  %.1f MB"
@@ -3735,7 +3794,8 @@ class App(tk.Tk):
                         "-maxrate", "%dk" % int(kbps * 1.5),
                         "-bufsize", "%dk" % (kbps * 2), "-bf", "0"] + nv_common
         cpu_enc = "libx265" if cfg["codec"] == "h265" else "libx264"
-        cpu_enc_args = ["-c:v", cpu_enc, "-preset", "medium", "-crf", "19"]
+        preset = "medium" if cfg.get("cpu_preset") == "slow" else "veryfast"
+        cpu_enc_args = ["-c:v", cpu_enc, "-preset", preset, "-crf", "19"]
         cpu_enc_args += (["-tag:v", "hvc1"] if cfg["codec"] == "h265"
                          else ["-profile:v", "high"])
 
@@ -3792,28 +3852,30 @@ class App(tk.Tk):
             if dmg:
                 err_box["msg"] = "源文件有损坏：%s" % dmg
                 return False
-            return True
-
-        good, rename_err = atomic_write(dest, produce)
-        if good:
             # 核对帧数真的变了，别让「跑完了」当成「做对了」。
             # 判据用源片的实际包数，不用 时长×帧率 去估 —— 估出来误差大到
             # 只能当软提示，而软提示等于坏片照样按成功交付。
             sst, _, spkts = self._video_stats(v)
-            st, _, opkts = self._video_stats(dest)
+            st, _, opkts = self._video_stats(tmp)
+            if st != "ok" or not opkts:
+                err_box["msg"] = "产出帧数无法校验"
+                return False
             want = frames if adding else -frames
             if (sst == "ok" and st == "ok" and spkts and opkts
                     and not info["vfr"]):
                 # 变帧率的源经过 fps= 滤镜帧数本来就会变，那种只提示不拦
                 delta = opkts - spkts
                 if delta != want:
-                    self._cv_drop(dest)
-                    self.log("      失败（帧数 %d，应为 %d）" % (opkts, spkts + want))
+                    err_box["msg"] = "帧数 %d，应为 %d" % (opkts, spkts + want)
                     return False
             elif st == "ok" and opkts and info["duration"] > 0:
                 delta = opkts - (info["duration"] * fps)
                 if abs(delta - want) > max(3, frames * 0.5):
                     self.log("      注意：帧数变化 %+.0f，预期 %+d" % (delta, want))
+            return not self.cancel_flag.is_set()
+
+        good, rename_err = atomic_write(dest, produce)
+        if good:
             self.log("      OK  重编码完成  %.1f MB" % (dest.stat().st_size / 1048576))
             return True
         if self.cancel_flag.is_set():
@@ -3998,16 +4060,15 @@ class App(tk.Tk):
             self.lbl_ratio.config(text="-")
 
     def _pick_indir(self):
-        d = filedialog.askdirectory(title="选择输入文件夹",
-                                    initialdir=self.var_indir.get() or None)
+        d = choose_folder(self, title="选择输入文件夹", initialdir=self.var_indir.get())
         if d:
             self.var_indir.set(os.path.normpath(d))
             self._update_outdir_hint()
             self._invalidate_scan()
 
     def _pick_outdir(self):
-        d = filedialog.askdirectory(title="选择输出文件夹",
-                                    initialdir=self.var_outdir.get() or None)
+        d = choose_folder(self, title="选择输出文件夹", initialdir=self.var_outdir.get(),
+                          allow_create=True)
         if d:
             self.var_outdir.set(os.path.normpath(d))
             self._update_outdir_hint()
@@ -4297,17 +4358,6 @@ class App(tk.Tk):
             root = Path(self.cfg["in_dir"])
             self.log("[时长] 按原 duration.py 规则统计：读取整个文件时长，"
                      "包含输入目录内的输出子文件夹，不按物理文件去重")
-            # 统计使用原脚本完整文件范围和 format.duration；转码的选流、排除
-            # 输出目录、去重与损坏校验保持独立，不能为了对账改变安全判断。
-            duration_result = calculate_total_video_duration(
-                root, ffprobe=self.ffprobe, cancel_event=self.cancel_flag,
-                progress=lambda done, total: self.msgq.put(("progress", (done, total))),
-                log=self.log)
-            if self.cancel_flag.is_set():
-                raise DurationCancelled()
-            all_files = sorted(p for p in root.rglob("*")
-                               if p.is_file() and p.suffix.lower() in VIDEO_EXTS)
-
             # 输出目录若就在输入目录里面，必须把上一轮的成品排除掉，
             # 否则会把自己的输出当成新素材再转一遍。
             out_dir = self._out_dir_from_cfg()
@@ -4321,8 +4371,17 @@ class App(tk.Tk):
                         exclude_root = o
                 except (OSError, ValueError):
                     pass
+            candidates = []
+            for p in root.rglob("*"):
+                if self.cancel_flag.is_set():
+                    raise DurationCancelled()
+                if p.suffix.lower() not in VIDEO_EXTS or not p.is_file():
+                    continue
+                candidates.append(p)
             files, excluded, seen = [], 0, set()
-            for p in all_files:
+            for p in sorted(candidates):
+                if self.cancel_flag.is_set():
+                    raise DurationCancelled()
                 if exclude_root is not None:
                     try:
                         if p.resolve().is_relative_to(exclude_root):
@@ -4341,6 +4400,32 @@ class App(tk.Tk):
                 seen.add(ident)
                 files.append(p)
 
+            # 两份清单的筛选口径不同。只为交集保存本轮的选流结果，其他文件
+            # 仍按各自原有规则读取；音轨比视频长时统计的必须是容器时长。
+            transcode_files = set(files)
+            shared_info = {}
+
+            def read_duration(path, cancel_event):
+                if path in transcode_files:
+                    metadata = self._probe_metadata(path, cancel_event)
+                    shared_info[path] = self._video_info(metadata) if metadata is not None else None
+                    if metadata is not None:
+                        try:
+                            return float(metadata["format"]["duration"])
+                        except (KeyError, TypeError, ValueError) as exc:
+                            self.log(f"[时长] 文件处理失败：{path}；{exc}")
+                            return 0.0
+                # 只有时长统计需要它，或详细查询失败但独立时长查询仍可能成功。
+                return get_video_duration_with_ffmpeg(
+                    path, ffprobe=self.ffprobe, cancel_event=cancel_event, log=self.log)
+
+            duration_result = calculate_total_video_duration(
+                root, ffprobe=self.ffprobe, cancel_event=self.cancel_flag,
+                progress=lambda done, total: self.msgq.put(("progress", (done, total))),
+                log=self.log, read_duration=read_duration,
+                max_workers=min(4, os.cpu_count() or 1))
+            if self.cancel_flag.is_set():
+                raise DurationCancelled()
             self.log(f"[扫描] {root}  共 {len(files)} 个视频文件")
             if excluded:
                 self.log(f"       （已排除输出目录 {out_dir.name}\\ 里的 {excluded} 个文件）")
@@ -4357,7 +4442,7 @@ class App(tk.Tk):
                     aborted = True
                     self.log("[扫描] 已中止，清单不完整，按钮保持禁用；请重新扫描")
                     break
-                info = self._probe(p)
+                info = shared_info.pop(p) if p in shared_info else self._probe(p, self.cancel_flag)
                 if info is None:
                     unreadable.append(p)
                     self.log(f"  [跳过] 读不出视频流：{p.name}")
@@ -4439,20 +4524,25 @@ class App(tk.Tk):
                   "avg_frame_rate,sample_aspect_ratio,field_order,duration"
                   ":stream_disposition=default,attached_pic:format=duration")
 
-    def _probe(self, path):
+    def _probe_metadata(self, path, cancel_event=None, *, extra_entries=""):
+        for entries in (self.PROBE_FULL, self.PROBE_LITE):
+            if extra_entries:
+                entries = f"{entries}:{extra_entries}"
+            try:
+                return read_probe_metadata(path, ffprobe=self.ffprobe, entries=entries,
+                                           cancel_event=cancel_event, timeout=60)
+            except subprocess.CalledProcessError:
+                continue
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                break
+        return None
+
+    def _probe(self, path, cancel_event=None):
+        metadata = self._probe_metadata(path, cancel_event)
+        return self._video_info(metadata) if metadata is not None else None
+
+    def _video_info(self, data):
         try:
-            p = None
-            for entries in (self.PROBE_FULL, self.PROBE_LITE):
-                try:
-                    p = run_hidden([self.ffprobe, "-v", "error", "-show_entries", entries,
-                                    "-of", "json", str(path)], timeout=60)
-                except subprocess.TimeoutExpired:
-                    return None
-                if p.returncode == 0:
-                    break
-            if p is None or p.returncode != 0:
-                return None
-            data = json.loads(p.stdout.decode("utf-8", "replace"))
             streams = data.get("streams", [])
             vids = [s for s in streams
                     if s.get("codec_type") == "video"
@@ -5048,7 +5138,13 @@ class App(tk.Tk):
                     elif time.monotonic() - last_move > self.STALL_SECS:
                         stopped = b"stalled"
                         break
-                time.sleep(0.25)
+                # Windows 等待进程句柄，短片和探测完成时立即继续。
+                try:
+                    proc.wait(timeout=0.25)
+                except subprocess.TimeoutExpired:
+                    pass
+            if stopped is None and self.cancel_flag.is_set():
+                stopped = b"cancelled"
             if stopped is not None:
                 try:
                     proc.kill()
@@ -5243,7 +5339,8 @@ class App(tk.Tk):
         except ValueError:
             crf = 18
         crf = max(12, min(30, int(round(crf))))
-        cpu_enc_args = ["-c:v", cpu_enc, "-preset", "slow", "-crf", str(crf),
+        preset = cfg.get("cpu_preset", "veryfast")
+        cpu_enc_args = ["-c:v", cpu_enc, "-preset", preset, "-crf", str(crf),
                         "-maxrate", f"{maxrate}k", "-bufsize", f"{bufsize}k"]
         cpu_enc_args += (["-tag:v", "hvc1"] if cfg["codec"] == "h265"
                          else ["-profile:v", "high"])
@@ -5266,7 +5363,7 @@ class App(tk.Tk):
             profile_text = "高质量档" if self.nvenc_profile[cfg["codec"]] == "hq" else "兼容档"
             engine = f"{self.nvenc_backend[cfg['codec']].label} · {profile_text}"
         else:
-            engine = "CPU"
+            engine = f"CPU · {CPU_PRESET_LABELS[preset]}"
         self.log(f"[{idx}/{total}] {job.rel}  {job.w}x{job.h} -> {tw}x{th} "
                  f"({mode_txt}, {kbps}kbps, {enc} · {engine})")
 

@@ -42,7 +42,7 @@ Write-Host "`n== Source and metadata =="
 $SourceCheck = @'
 import pathlib,sys
 root=pathlib.Path(sys.argv[1])
-for name in ('video_normalizer.py','nvenc_support.py','duration_stats.py','video_concat.py','build.py'):
+for name in ('video_normalizer.py','nvenc_support.py','duration_stats.py','video_concat.py','folder_picker.py','cover_editor.py','update_ui.py','update_release.py','update_install.py','build.py'):
     path=root/name
     compile(path.read_bytes(),str(path),'exec')
     print(name+': syntax OK')

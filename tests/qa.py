@@ -106,7 +106,7 @@ if SCN == "ui":
         app.geometry("%dx%d" % (requested_width, app.winfo_height())); app.update()
         check("指定窗口宽度已生效", app.winfo_width() == requested_width,
               app.winfo_width())
-    for k in ("norm", "rename", "pack", "cover", "concat", "guide"):
+    for k in ("norm", "rename", "pack", "maker", "cover", "concat", "guide"):
         app._show_page(k); app.update()
         host = app.pages[k]
         viewport, rw = host.cv.winfo_width(), app.page_body[k].winfo_reqwidth()
@@ -130,8 +130,9 @@ if SCN == "ui":
                   "%d vs viewport %d" % (rw, viewport))
     prim = [app.btn_scan.kind, app.btn_all.kind, app.btn_rn_prev.kind,
             app.btn_rn_go.kind, app.btn_pk_prev.kind, app.btn_pk_go.kind,
-            app.btn_cv_prev.kind, app.btn_cv_go.kind, app.btn_cg_prev.kind, app.btn_cg_go.kind]
-    check("每页只有一个主按钮", prim.count("primary") == 5, str(prim))
+            app.btn_cv_prev.kind, app.btn_cv_go.kind, app.btn_cg_prev.kind, app.btn_cg_go.kind,
+            app.btn_maker.kind]
+    check("每页只有一个主按钮", prim.count("primary") == 6, str(prim))
     need = ("var_w var_h lbl_ratio var_tol var_codec var_fps var_bscale var_sharpen "
             "var_nvenc chk_nvenc var_silent btn_save var_indir var_outdir var_outmode "
             "lbl_outhint var_copyok btn_scan lbl_total lbl_duration lbl_ok lbl_res lbl_asp btn_res "

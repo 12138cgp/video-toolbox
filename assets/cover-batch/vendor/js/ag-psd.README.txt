@@ -1,0 +1,15 @@
+封面 PSD 编码器（离线分发）
+
+来源：https://github.com/Agamnentzar/ag-psd
+固定版本：ag-psd 34.2.1；依赖 base64-js 1.5.1、pako 2.1.0。
+许可见同目录 ag-psd.LICENSE.txt，包含三项依赖的许可原文。
+入口只导出 writePsd，esbuild 0.28.2（构建工具，非运行时依赖）打包为浏览器 IIFE，全局名 CoverPsd，目标 es2020，minify。
+本工具在首次导出 PSD 时加载本地 bundle；不请求 CDN，不上传图片。
+
+复现方法：在独立临时目录安装固定版本 ag-psd@34.2.1、esbuild@0.28.2；
+入口内容 export { writePsd } from "ag-psd";
+esbuild 参数 bundle=true,minify=true,format=iife,globalName=CoverPsd,platform=browser,target=es2020。
+版本和输出摘要须随重新构建复核，不改主前端依赖锁文件。
+
+范围：RGB/8 像素图层、透明通道、合成预览，不创建 Photoshop TypeTool 文字层。
+在 psd-tools 1.26.1 和 Adobe Photoshop 2025 中验收过当前输出。

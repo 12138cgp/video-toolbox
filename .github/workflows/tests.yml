@@ -39,7 +39,7 @@ jobs:
         run: .\scripts\setup-ffmpeg.ps1
 
       - name: Check Python syntax
-        run: python -m compileall -q video_normalizer.py video_concat.py nvenc_support.py duration_stats.py make_icon.py tests
+        run: python -m compileall -q video_normalizer.py video_concat.py nvenc_support.py duration_stats.py folder_picker.py make_icon.py tests
 
       - name: Run regression tests
         env:

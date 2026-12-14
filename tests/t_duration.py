@@ -360,6 +360,56 @@ with tempfile.TemporaryDirectory(prefix="duration_", dir=WORK_ROOT) as temp:
     check("webm/ts/m4v不额外计入", not any(Path(path).suffix in
           (".webm", ".ts", ".m4v") for path in actual_index))
     check("错误文件有明确日志", any("损坏.mp4" in line for line in logs))
+
+    # 用 GUI 的真实扫描入口和同一份输入验证共享探测。时长与转码选流
+    # 各自保留完整口径，低配机不按逻辑核数 × 4 同时启动 ffprobe。
+    scan = vn.App.__new__(vn.App)
+    scan.cfg = dict(vn.DEFAULT_CONFIG, in_dir=str(root), out_dir=str(root / "output"))
+    scan.ffprobe, scan.cancel_flag, scan.msgq = str(FP), threading.Event(), queue.Queue()
+    scan.log = logs.append
+    with patch.object(ds.subprocess, "Popen", wraps=subprocess.Popen) as probes, \
+            patch.object(ds, "ThreadPoolExecutor", wraps=ds.ThreadPoolExecutor) as pool:
+        scan._scan_thread()
+    check("共享扫描与原脚本实素材统计、分文件明细一致",
+          scan.duration_result[0] == old[0] and index_info(scan.duration_result[1]) == old_index)
+    check("GUI 时长探测并发不超过四个进程", 1 <= pool.call_args.kwargs["max_workers"] <= 4)
+    scanned = {j.path: j for j in scan.jobs}
+    check("仅转码扩展名、重复路径、输出目录和无视频轨仍按转码规则筛选",
+          all((root / ("不应统计" + ext)) in scanned for ext in (".webm", ".ts", ".m4v"))
+          and len({base, hardlink} & scanned.keys()) == 1 and audio not in scanned
+          and output / "已有输出.mp4" not in scanned)
+    check("共享探测保留独立视频流时长", next(iter(scanned.values())).duration == stream_duration)
+    base_file = root / "原后缀.MP4"
+    commands = [call.args[0] for call in probes.call_args_list if call.args[0][-1] == str(base_file)]
+    check("正常 MP4 只启动一次详细 ffprobe", len(commands) == 1 and vn.App.PROBE_FULL in commands[0])
+    check("嵌套输出文件仅查 format.duration",
+          [c.args[0][4] for c in probes.call_args_list if c.args[0][-1] ==
+           str(output / "已有输出.mp4")] == ["format=duration"])
+
+    def legacy_probe(path, **kwargs):
+        if kwargs["entries"] == vn.App.PROBE_FULL:
+            raise subprocess.CalledProcessError(1, "ffprobe")
+        return ds.read_probe_metadata(path, **kwargs)
+    with patch.object(vn, "read_probe_metadata", side_effect=legacy_probe):
+        scan._scan_thread()
+    check("旧 ffprobe 精简查询仍得到视频流和独立容器时长",
+          {j.path for j in scan.jobs} == set(scanned) and index_info(scan.duration_result[1]) == old_index)
+
+    def cancel_shared_probe(path, **kwargs):
+        scan.cancel_flag.set()
+        return ds.read_probe_metadata(path, **kwargs)
+    with patch.object(vn, "read_probe_metadata", side_effect=cancel_shared_probe):
+        scan._scan_thread()
+    check("共享详细查询中取消不会发布旧统计或半份转码清单",
+          scan.duration_result is None and scan.jobs == [] and scan.scan_key is None)
+    scan.cancel_flag.clear()
+
+    def reject_stream_fields(path, **kwargs):
+        raise subprocess.CalledProcessError(1, "ffprobe")
+    with patch.object(vn, "read_probe_metadata", side_effect=reject_stream_fields):
+        scan._scan_thread()
+    check("详细和精简流查询都失败时仍按容器独立统计",
+          scan.jobs == [] and index_info(scan.duration_result[1]) == old_index)
     custom = ds.calculate_total_video_duration(root, [".webm", ".ts", ".m4v"], ffprobe=FP)
     old_custom = original_result(root, [".webm", ".ts", ".m4v"])
     check("显式后缀覆盖与原脚本一致", custom[0] == old_custom[0] and
@@ -414,7 +464,7 @@ class ScanApp(FakeApp):
     def _out_dir_from_cfg(self):
         return Path(self.cfg["in_dir"]) / "output"
 
-    def _probe(self, path):
+    def _probe(self, path, cancel_event=None):
         self.probed.append(path)
         if self.cancel_during_probe:
             self.cancel_flag.set()

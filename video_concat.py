@@ -411,9 +411,13 @@ def _check_inputs(plan: ConcatPlan, cancel_event) -> None:
     if plan.folder is not None and tuple(str(path) for path in _candidate_paths(plan.folder)) != plan.folder_files:
         raise ConcatError("文件夹的视频清单已变化，请重新扫描后再拼接")
     for clip in plan.clips:
-        _cancel(cancel_event)
-        if _snapshot(clip.path) != clip.snapshot:
-            raise ConcatError(f"视频已变化，请重新扫描：{clip.path.name}")
+        _check_clip(clip, cancel_event)
+
+
+def _check_clip(clip: Clip, cancel_event) -> None:
+    _cancel(cancel_event)
+    if _snapshot(clip.path) != clip.snapshot:
+        raise ConcatError(f"视频已变化，请重新扫描：{clip.path.name}")
 
 
 def _ffmpeg_progress(callback: Progress | None, *, base: float, span: float, duration: float, message: str):
@@ -511,12 +515,12 @@ def concatenate(plan: ConcatPlan, output: str | Path, *, ffmpeg, ffprobe, cancel
             paths = []
             processed = 0.0
             for index, clip in enumerate(plan.clips):
-                _check_inputs(plan, cancel_event)
+                _check_clip(clip, cancel_event)
                 normalized = temp_root / f"episode_{index:06d}.mp4"
                 _log(log, f"[拼接] 正在统一第 {clip.number} 集：{clip.path.name}")
                 _encode_clip(clip, normalized, plan, ffmpeg=ffmpeg, cancel_event=cancel_event, progress=progress,
                              base=processed / plan.duration * 75, span=clip.duration / plan.duration * 75)
-                _check_inputs(plan, cancel_event)
+                _check_clip(clip, cancel_event)
                 paths.append(normalized)
                 processed += clip.duration
             merge_base, merge_span = 75.0, 10.0
